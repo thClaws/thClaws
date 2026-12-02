@@ -136,6 +136,7 @@ struct Cli {
 async fn main() {
     // dev-plan/49: handle the internal `__confine` re-exec (Linux Landlock).
     thclaws_core::confine::maybe_handle_confine_subcommand();
+    thclaws_core::office::maybe_handle_fixup_subcommand();
     secrets::load_into_env();
     endpoints::load_into_env();
     load_dotenv();

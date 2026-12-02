@@ -98,7 +98,7 @@ Write the whole document in **one `batch`** call; typing step by step costs many
 ## PowerPoint (DeckCraft)
 
 1. `new_presentation` (themes: DeckCraft, Harbor, Ember, Meadow, Nocturne, Paper, Coral Reef, Slate).
-2. The title slide: `inspect_slide` `{"index": 0}` gives the shape ids. Then `set_text` the title and subtitle.
+2. The title slide: `new_presentation` already made slide 1, so fill it rather than adding a new first slide. `inspect_slide` `{"index": 0}` gives the shape ids. Then `set_text` the title and subtitle.
 3. More slides: `add_slide` `{"layout": "titleAndContent", "title": "...", "body": "line 1\nline 2"}`. One bullet per line; a leading tab indents.
 4. Tables: `insert_table` `{"rows": R, "cols": C, "data": [["หัว", "..."], ...]}`.
 5. Fonts: `run_command` `font.used`, then `font.replace` `{"from": "<each font>", "to": "Sarabun"}`.

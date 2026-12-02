@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.159.0] — 2026-12-02
+
+A release for documents: the office apps move to newer versions, and the Thai clean-up they get can now run on its own.
+
+### Added
+
+- **`thclaws office-fixup <file>...`** runs the same Thai clean-up on a .docx, .xlsx or .pptx that thClaws applies after an office app saves one: line spacing, the Thai font in slides, spelling marks hidden in Word, and Excel text stored in each cell. It needs no settings or keys and prints `fixed` or `unchanged` for each file, so other tools on the same machine (such as an AIServer Suite) can use it.
+- **New models in the catalogue**, among them `stepfun/step-5`, `amazon/ergo-1.0` and `inclusionai/ling-3.2-air` through OpenRouter.
+
+### Changed
+
+- **Newer office apps in the hosted image:** WordCraft 0.19.1, GridCraft 0.20.0 and DeckCraft 0.20.0, the same versions as the AIServer Suite. The Thai checks pass on them.
+- **A new slide deck no longer starts with an empty slide.** The model now writes the title on the slide a new deck already has instead of adding another one in front of it.
+
+### Security
+
+- **`ed25519-dalek` 3**, which brings `curve25519-dalek` 5.1 (RUSTSEC-2026-0620). It is used to check signed Enterprise policies and identity headers.
+
 ## [0.158.0] — 2026-11-27
 
 A release for people who run thClaws on an AIServer Suite: image, video and speech now use the box's own models, in chat and in Media Studio.

@@ -1,6 +1,6 @@
 [package]
 name = "thclaws-core"
-version = "0.158.0"
+version = "0.159.0"
 edition = "2021"
 description = "thClaws — native Rust AI agent workspace with CLI and desktop GUI."
 license = "MIT OR Apache-2.0"
@@ -157,7 +157,7 @@ native-dialog = { version = "0.9.6", optional = true }
 # `thclaws-policy-tool` keypair generator. Verifier-only callers (the main
 # binary) compile without `rand_core` — the dependency lands when the
 # policy-tool bin pulls it in.
-ed25519-dalek = { version = "2", default-features = false, features = ["std", "fast", "pkcs8", "pem"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["fast", "pkcs8", "pem"] }
 # Cron-expression parser used by the scheduling subsystem to validate
 # expressions at `thclaws schedule add` time and to compute next-fire
 # times in the in-process scheduler (Step 2). chrono is already a

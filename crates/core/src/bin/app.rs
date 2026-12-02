@@ -928,6 +928,7 @@ async fn main() {
     // dev-plan/49: if this is the internal `__confine` re-exec (Linux Landlock
     // path), install the ruleset + exec the target here and never return.
     thclaws_core::confine::maybe_handle_confine_subcommand();
+    thclaws_core::office::maybe_handle_fixup_subcommand();
     secrets::load_into_env();
     endpoints::load_into_env();
     load_dotenv();
