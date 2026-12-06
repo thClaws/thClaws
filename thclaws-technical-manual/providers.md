@@ -174,6 +174,20 @@ pub enum ProviderKind {
 
 `endpoint_user_configurable` returns `true` for `Ollama`, `OllamaAnthropic`, `LMStudio`, `AzureAIFoundry`, `OpenAICompat` — those are the 5 backends the Settings UI exposes a "base URL" field for. Hosted services stay locked.
 
+### Services reached through `OpenAICompat`
+
+A router or aggregator with an OpenAI-compatible API needs no variant of its own: set the two `OPENAI_COMPAT_*` variables and use the `oai/` prefix.
+
+#### Impact Relay
+
+```sh
+OPENAI_COMPAT_BASE_URL=https://api.impact-relay.com/v1
+OPENAI_COMPAT_API_KEY=...
+# model: oai/<model-id>
+```
+
+Model ids are the ones `GET https://api.impact-relay.com/v1/models` returns.
+
 ---
 
 ## 3. `detect(model: &str) -> Option<ProviderKind>` — prefix routing
