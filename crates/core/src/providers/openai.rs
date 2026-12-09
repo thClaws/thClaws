@@ -1664,7 +1664,8 @@ pub fn model_uses_reasoning_content(model: &str) -> bool {
         "deepseek-reasoner",
     ];
     let m = model.to_lowercase();
-    PATTERNS.iter().any(|p| m.contains(p))
+    matches!(m.as_str(), "minimax-m4" | "minimax-m3.1-flash")
+        || PATTERNS.iter().any(|p| m.contains(p))
 }
 
 #[cfg(test)]
@@ -2248,6 +2249,24 @@ mod tests {
         assert_eq!(msgs[3]["role"], "tool");
         assert_eq!(msgs[3]["tool_call_id"], "call_1");
         assert_eq!(msgs[3]["content"], "hello file");
+
+        // MiniMax's native Chat endpoint also expects the assistant's reasoning
+        // to be replayed alongside the tool call it produced.
+        let mut req = req;
+        req.messages[1].content.insert(
+            0,
+            ContentBlock::Thinking {
+                content: "look up the file".into(),
+                signature: None,
+            },
+        );
+        for model in ["MiniMax-M4", "MiniMax-M3.1-Flash"] {
+            req.model = model.into();
+            let msgs = OpenAIProvider::messages_to_openai(&req);
+            assert_eq!(msgs[2]["reasoning_content"], "look up the file");
+            assert_eq!(msgs[2]["tool_calls"][0]["id"], "call_1");
+            assert_eq!(msgs[3]["tool_call_id"], "call_1");
+        }
     }
 
     #[test]
