@@ -18,6 +18,7 @@ use crate::session::{Session, SessionStore};
 use crate::subagent::{ProductionAgentFactory, SubAgentTool};
 use crate::tools::ToolRegistry;
 use futures::StreamExt;
+use rustyline::error::ReadlineError;
 use std::io::Write;
 use std::sync::Arc;
 
@@ -30,6 +31,22 @@ const COLOR_BOLD: &str = "\x1b[1m";
 const COLOR_RED: &str = "\x1b[31m";
 
 const REPL_PROMPT: &str = "❯ ";
+
+/// Read an input line, retrying transient read/decode errors. Only EOF and
+/// interrupt end the interactive session.
+fn read_line_with_retry<F, E>(mut read: F, mut report_error: E) -> Option<String>
+where
+    F: FnMut() -> std::result::Result<String, ReadlineError>,
+    E: FnMut(&ReadlineError),
+{
+    loop {
+        match read() {
+            Ok(line) => return Some(line),
+            Err(ReadlineError::Eof | ReadlineError::Interrupted) => return None,
+            Err(err) => report_error(&err),
+        }
+    }
+}
 
 /// Compact display of a token count: <1k as raw, 1k–9.9k as `X.Yk`,
 /// 10k+ as `XXk`, 1M+ as `X.YM`. Used in the workflow run summary
@@ -8053,16 +8070,24 @@ pub async fn run_repl(mut config: AppConfig) -> Result<()> {
         let rl_clone = rl_mutex.clone();
         let readline_task = tokio::task::spawn_blocking(move || {
             let mut rl = rl_clone.lock().unwrap();
-            match rl.readline(REPL_PROMPT) {
-                Ok(line) => {
-                    let trimmed = line.trim().to_string();
-                    if !trimmed.is_empty() {
-                        let _ = rl.add_history_entry(&trimmed);
+            let Some(line) = read_line_with_retry(
+                || rl.readline(REPL_PROMPT),
+                |err| {
+                    if !matches!(err, ReadlineError::WindowResized) {
+                        eprintln!(
+                            "{COLOR_YELLOW}Input error: {err}. Please try again.{COLOR_RESET}"
+                        );
+                        let _ = std::io::stderr().flush();
                     }
-                    Some(trimmed)
-                }
-                Err(_) => None, // EOF / Ctrl-C / error
+                },
+            ) else {
+                return None;
+            };
+            let trimmed = line.trim().to_string();
+            if !trimmed.is_empty() {
+                let _ = rl.add_history_entry(&trimmed);
             }
+            Some(trimmed)
         });
 
         // Race readline against team inbox messages AND any active
@@ -17103,5 +17128,46 @@ mod tests {
         // No placeholders leaked through.
         assert!(!h.contains("{src}"));
         assert!(!h.contains("{dst}"));
+    }
+
+    #[test]
+    fn readline_retries_transient_errors_and_keeps_long_utf8_line() {
+        let thai = "ก".repeat(410);
+        assert!(thai.len() > 1024);
+        let mut attempts = 0;
+        let mut reported = Vec::new();
+        let line = read_line_with_retry(
+            || {
+                attempts += 1;
+                match attempts {
+                    1 => Err(ReadlineError::from(std::io::ErrorKind::InvalidData)),
+                    2 => Err(ReadlineError::WindowResized),
+                    _ => Ok(thai.clone()),
+                }
+            },
+            |err| reported.push(err.to_string()),
+        );
+        assert_eq!(line.as_deref(), Some(thai.as_str()));
+        assert_eq!(attempts, 3);
+        assert_eq!(reported.len(), 2, "both errors are delivered to the caller");
+    }
+
+    #[test]
+    fn readline_ends_session_only_on_eof_or_interrupt() {
+        for interrupt in [false, true] {
+            let mut reported = 0;
+            let line = read_line_with_retry(
+                || {
+                    if interrupt {
+                        Err(ReadlineError::Interrupted)
+                    } else {
+                        Err(ReadlineError::Eof)
+                    }
+                },
+                |_| reported += 1,
+            );
+            assert!(line.is_none());
+            assert_eq!(reported, 0);
+        }
     }
 }
