@@ -176,6 +176,45 @@ detected: …` โผล่มาใน terminal ก่อนที่ prompt �
 }
 ```
 
+## กฎส่วนตัว (`action-rules.json`) {#action-rules}
+
+โหมด permissions ตัดสินว่า thClaws *จะถามหรือไม่* ส่วนกฎส่วนตัวตัดสินว่า
+*อะไรที่ต้องถามทุกครั้ง หรือห้ามทำเลย* ไม่ว่าอยู่โหมดไหน เขียนไว้ใน
+`~/.config/thclaws/action-rules.json` มีผลกับทุกโปรเจกต์ในเครื่องของคุณ:
+
+```json
+{
+  "rules": [
+    { "verb": "delete", "effect": "ask", "reason": "ถามฉันก่อนลบทุกครั้ง" },
+    { "tool": "Bash", "verb": "delete", "inside_workspace": false, "effect": "deny",
+      "reason": "ห้ามลบอะไรนอกโฟลเดอร์โปรเจกต์" }
+  ]
+}
+```
+
+- ทุก call ถูกย่อเหลือ **verb** (`read`, `write`, `delete`, `send`,
+  `execute`, `navigate`) กับเป้าหมาย คือ path ที่แตะ (ในหรือนอกโฟลเดอร์
+  โปรเจกต์) host ของเว็บ หรือผู้รับเมล กฎจะ match เมื่อทุก field ที่ระบุ match:
+  `tool` (ชื่อ ใช้ `*` ได้), `verb`, `inside_workspace`, `external`, `host`,
+  `command_matches` (regex กับคำสั่ง Bash) กฎแรกที่ match ชนะ
+- `effect` เป็น `allow`, `ask` หรือ `deny` ส่วน `ask` จะเปิดหน้าต่างขออนุมัติ
+  สำหรับ call นั้นครั้งเดียว พร้อมป้าย **Your personal rules** และ `reason`
+  ของคุณ แม้ permissions จะเป็น `auto` และไม่มีตัวเลือก "allow for session"
+  ถ้าไม่มีใครให้ถาม (รันแบบ `-p` งานตั้งเวลา หรือ team agent) call จะถูกปฏิเสธ
+  ส่วน `deny` ปฏิเสธ และ agent จะบอกเหตุผล
+- ถ้า thClaws ระบุไม่ได้ (เช่นคำสั่ง shell ที่อ่านไม่ออก) กฎ `ask` หรือ `deny`
+  นับว่า match แต่กฎ `allow` ไม่นับ
+- โปรเจกต์มีกฎของตัวเองได้ใน `.thclaws/action-rules.json` ป้ายจะเป็น
+  **This workspace's rules** ไฟล์นี้ติดไปกับโปรเจกต์ และกับ `/cloud deploy`
+- ไฟล์ถูกอ่านทุก call แก้แล้วมีผลทันที ใส่ `"enabled": false` เพื่อปิด ถ้า
+  thClaws อ่านไฟล์ไม่ได้ ทุก call ยกเว้นการอ่านจะถูกถาม และเหตุผลจะบอกชื่อไฟล์
+- `/policy status` แสดงไฟล์กฎที่พบ
+
+กฎเหล่านี้เป็น **ตัวกันพลาด** ไม่ใช่ระบบความปลอดภัย ใครแก้ไฟล์ได้ก็ลบได้
+ในองค์กรที่ใช้ thClaws Enterprise กฎของคุณทำได้แค่ทำให้เข้มขึ้น ผลที่เข้มที่สุด
+ระหว่าง policy ขององค์กร กฎของ workspace และกฎของคุณเป็นผลสุดท้าย `allow`
+ส่วนตัวจึงยกสิ่งที่องค์กรสั่งให้ถามหรือห้ามไว้ไม่ได้
+
 ## CLI flag สำหรับการรันครั้งเดียว
 
 ```bash

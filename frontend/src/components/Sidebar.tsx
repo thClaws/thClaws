@@ -63,7 +63,13 @@ function quotaLine(p: QuotaPeriod | null | undefined, label: string): string {
 }
 
 type SessionInfo = { id: string; model: string; messages: number; title?: string | null };
-type KmsInfo = { name: string; scope: "user" | "project"; active: boolean };
+type KmsInfo = {
+  name: string;
+  scope: "user" | "project";
+  active: boolean;
+  memory?: boolean;
+  retention_days?: number | null;
+};
 type LineStatus = {
   state: "connected" | "disconnected";
   server_url: string;
@@ -907,6 +913,22 @@ export function Sidebar({ onBrowseKms }: SidebarProps = {}) {
               >
                 {k.name}
               </button>
+              {k.memory && (
+                <span
+                  style={{ color: "var(--text-secondary)", fontSize: "10px" }}
+                  title="ความจำ: หน้าที่ agent จดเองจากงานที่ผ่านมา อาจเก่า และไม่ใช่เอกสารอ้างอิง"
+                >
+                  ความจำ
+                </span>
+              )}
+              {k.retention_days ? (
+                <span
+                  style={{ color: "var(--text-secondary)", fontSize: "10px" }}
+                  title={`หน้าที่ไม่ได้แก้ไขเกิน ${k.retention_days} วันจะย้ายไปถังขยะเอง (/kms retention)`}
+                >
+                  {k.retention_days} วัน
+                </span>
+              ) : null}
               <span style={{ color: "var(--text-secondary)", fontSize: "10px" }}>
                 {k.scope === "project" ? "(proj)" : ""}
               </span>

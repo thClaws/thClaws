@@ -31,6 +31,9 @@ type PendingRequest = {
   summary: string | null;
   originator: AgentOrigin;
   payment: PaymentInfo | null;
+  /// Set when a rule asks for this one call: who wrote it and its reason,
+  /// e.g. "Org policy: …" or "Your personal rules: …".
+  policy: string | null;
 };
 
 function originLabel(o: AgentOrigin): string {
@@ -106,6 +109,13 @@ export function ApprovalModal() {
 
   useEffect(() => {
     const unsub = subscribe((msg) => {
+      // The engine stopped waiting (policy timeout): the answer would land
+      // nowhere, so the modal goes.
+      if (msg.type === "approval_expired" && typeof msg.id === "number") {
+        const goneId = msg.id as number;
+        setQueue((prev) => prev.filter((r) => r.id !== goneId));
+        return;
+      }
       if (msg.type === "approval_request" && typeof msg.id === "number") {
         const newId = msg.id as number;
         setQueue((prev) => {
@@ -127,6 +137,7 @@ export function ApprovalModal() {
               summary: (msg.summary as string | null) ?? null,
               originator,
               payment: (msg.payment as PaymentInfo | undefined) ?? null,
+              policy: typeof msg.policy === "string" ? msg.policy : null,
             },
           ];
         });
@@ -158,7 +169,9 @@ export function ApprovalModal() {
   // MCP server spawn already persists the decision to the user-level
   // allowlist (~/.config/thclaws/mcp_allowlist.json) on Allow, so the
   // session-scoped option adds nothing. Hide it there.
-  const showAllowForSession = current.tool_name !== "MCP server spawn";
+  // A policy ask covers this one call only.
+  const showAllowForSession =
+    current.tool_name !== "MCP server spawn" && !current.policy;
 
   return (
     <div
@@ -186,6 +199,17 @@ export function ApprovalModal() {
             {current.tool_name}
           </code>
         </div>
+        {current.policy && (
+          <div
+            className="px-4 py-2 text-xs border-b"
+            style={{
+              borderColor: "var(--border)",
+              color: "var(--text-primary)",
+            }}
+          >
+            Needs your approval for this call: <strong>{current.policy}</strong>
+          </div>
+        )}
         <pre
           className="px-4 py-3 text-xs font-mono whitespace-pre-wrap break-all max-h-[40vh] overflow-auto"
           style={{
@@ -223,7 +247,7 @@ export function ApprovalModal() {
               background: "var(--accent)",
               color: "var(--accent-fg, #ffffff)",
             }}
-            autoFocus
+            autoFocus={!current.policy}
           >
             Allow
           </button>

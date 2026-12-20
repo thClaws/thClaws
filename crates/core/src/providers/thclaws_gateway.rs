@@ -389,6 +389,46 @@ pub fn org_rag_mcp_config() -> Option<crate::mcp::McpServerConfig> {
     )
 }
 
+/// A tool of the `org-rag` server. Its calls carry who is asking
+/// ([`org_rag_asker_headers`]); without [`org_rag_on_behalf_enabled`],
+/// chat-app turns may not call it at all (dev-plan/77 stopgap).
+pub fn is_org_rag_tool(name: &str) -> bool {
+    name.strip_prefix("org-rag")
+        .is_some_and(|rest| rest.starts_with(crate::mcp::MCP_NAME_SEPARATOR))
+}
+
+/// dev-plan/77: this stack's gateway checks `/rag` on-behalf-of claims
+/// (`THCLAWS_ORG_RAG_ON_BEHALF=1`, set by the provisioner once it does). An
+/// older gateway ignores the header and would run the call as the key's
+/// owner, so without this chat-app turns stay refused and a shared worker
+/// loads no `org-rag`.
+pub fn org_rag_on_behalf_enabled() -> bool {
+    std::env::var("THCLAWS_ORG_RAG_ON_BEHALF").is_ok_and(|v| v.trim() == "1")
+}
+
+/// dev-plan/77 B1: who an `org-rag` call is for, as headers the gateway
+/// checks. A chat-app turn asks as the owner's bot (fewer rights than the
+/// owner). A shared worker's turn names its member with the API's signed
+/// claim; without one the sidecar and the gateway refuse it, never running
+/// it as the owner. Anything else is the owner's own turn: no header.
+pub fn org_rag_asker_headers() -> Vec<(String, String)> {
+    if crate::tools::ask::is_line_driven_turn() {
+        return vec![("x-thclaws-on-behalf-of".into(), "bot".into())];
+    }
+    if !crate::workdir::is_multiuser() {
+        return Vec::new();
+    }
+    let Some(member) = crate::multi_tenant::member::current_member_id() else {
+        return vec![("x-thclaws-on-behalf-of".into(), "unknown".into())];
+    };
+    let mut h = vec![("x-thclaws-on-behalf-of".into(), format!("u_{member}"))];
+    if let Some((ts, sig)) = crate::multi_tenant::member::claim_for(&member) {
+        h.push(("x-thclaws-user-ts".into(), ts.to_string()));
+        h.push(("x-thclaws-user-sig".into(), sig));
+    }
+    h
+}
+
 fn org_rag_mcp_config_for(
     flag: Option<String>,
     base: String,
@@ -402,6 +442,13 @@ fn org_rag_mcp_config_for(
         .filter(|k| !k.is_empty())?;
     let mut headers = std::collections::HashMap::new();
     headers.insert("Authorization".to_string(), format!("Bearer {key}"));
+    // A shared worker opens the connection and lists tools outside any
+    // member's turn; the sidecar refuses a /rag call that names no asker. The
+    // bot principal reads nothing a member wouldn't, and each tool call
+    // replaces it with its own asker (`org_rag_asker_headers`).
+    if crate::workdir::is_multiuser() {
+        headers.insert("x-thclaws-on-behalf-of".to_string(), "bot".to_string());
+    }
     Some(crate::mcp::McpServerConfig {
         name: "org-rag".into(),
         transport: "http".into(),
@@ -418,6 +465,16 @@ fn org_rag_mcp_config_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn org_rag_tools_are_recognised_by_their_server_prefix() {
+        assert!(is_org_rag_tool("org-rag__search_knowledge"));
+        assert!(is_org_rag_tool("org-rag__list_namespaces"));
+        assert!(!is_org_rag_tool("org-rag"));
+        assert!(!is_org_rag_tool("org-rag-copy__search_knowledge"));
+        assert!(!is_org_rag_tool("aiserver-rag__search_knowledge"));
+        assert!(!is_org_rag_tool("Read"));
+    }
 
     #[test]
     fn org_rag_needs_the_flag_and_a_key() {

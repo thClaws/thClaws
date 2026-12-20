@@ -83,6 +83,29 @@ pub enum BotState {
     Stopped,
 }
 
+/// dev-plan/76 phase 3b: a shared (multiuser) host. Each agent child runs
+/// `--multiuser`, verifies the member identity the host passes through, and
+/// gives every member their own folder under `base/<slug>/`, seeded from
+/// that agent's folder (the v2 layout, once per agent).
+#[derive(Clone)]
+pub struct HostMembers {
+    pub hmac_secret: String,
+    pub base: PathBuf,
+    pub owner_user_id: Option<String>,
+    pub max_users: usize,
+    pub idle_timeout_secs: u64,
+}
+
+impl std::fmt::Debug for HostMembers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostMembers")
+            .field("hmac_secret", &"<redacted>")
+            .field("base", &self.base)
+            .field("owner_user_id", &self.owner_user_id)
+            .finish()
+    }
+}
+
 pub struct Bot {
     pub slug: String,
     pub dir: PathBuf,
@@ -109,6 +132,7 @@ pub struct Bot {
     /// browser has come and gone, so it must never depend on one.
     _state_rx: watch::Receiver<BotState>,
     stderr_tail: StdMutex<VecDeque<String>>,
+    members: Option<HostMembers>,
 }
 
 impl Bot {
@@ -211,6 +235,7 @@ pub struct BotSupervisor {
     /// installing `alpha` would silently steal the default from `main`.
     default_slug: StdMutex<Option<String>>,
     policy: RestartPolicy,
+    members: StdMutex<Option<HostMembers>>,
 }
 
 impl BotSupervisor {
@@ -240,7 +265,17 @@ impl BotSupervisor {
             order: StdMutex::new(Vec::new()),
             default_slug: StdMutex::new(None),
             policy,
+            members: StdMutex::new(None),
         })
+    }
+
+    /// Make this a shared host: agents started after this run multiuser.
+    pub fn set_members(&self, members: HostMembers) {
+        *self.members.lock().expect("host members") = Some(members);
+    }
+
+    pub fn members(&self) -> Option<HostMembers> {
+        self.members.lock().expect("host members").clone()
     }
 
     pub fn get(&self, slug: &str) -> Option<Arc<Bot>> {
@@ -308,6 +343,7 @@ impl BotSupervisor {
             state_tx,
             _state_rx,
             stderr_tail: StdMutex::new(VecDeque::new()),
+            members: self.members(),
         });
         self.bots
             .lock()
@@ -649,6 +685,7 @@ async fn spawn_child(bot: &Arc<Bot>, program: &Path) -> Result<Spawned> {
         // dev-plan/61: an agent's files are the workspace's. Its own folder
         // stays its cwd, for its settings, sessions and memory.
         .env("THCLAWS_WORKSPACE_ROOT", &bot.workspace_root)
+        .env_remove("THCLAWS_CLOUD_HMAC_SECRET")
         // Held open by this process: the child exits when it reads EOF, so a
         // host that dies without reaping does not leave orphans behind.
         .stdin(std::process::Stdio::piped())
@@ -662,6 +699,9 @@ async fn spawn_child(bot: &Arc<Bot>, program: &Path) -> Result<Spawned> {
     // the agent.
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
+    if let Some(m) = &bot.members {
+        member_args(&mut cmd, m, bot);
+    }
 
     let mut child = cmd
         .spawn()
@@ -679,6 +719,7 @@ async fn spawn_child(bot: &Arc<Bot>, program: &Path) -> Result<Spawned> {
         api_token: std::env::var("THCLAWS_API_TOKEN")
             .ok()
             .filter(|t| !t.trim().is_empty()),
+        cloud_hmac_secret: bot.members.as_ref().map(|m| m.hmac_secret.clone()),
     });
     // A child that died before reading closes the pipe; its exit status, not
     // this EPIPE, is the account the restart loop should report.
@@ -704,6 +745,10 @@ pub struct Handover {
     pub serve_token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_token: Option<String>,
+    /// A shared host's identity secret, for a multiuser child. On stdin for
+    /// the same reason as the tokens: never in the exec env.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_hmac_secret: Option<String>,
 }
 
 pub fn handover_line(h: &Handover) -> String {
@@ -742,6 +787,26 @@ pub fn take_handover_from_stdin() {
     if let Some(t) = h.api_token {
         std::env::set_var("THCLAWS_API_TOKEN", t);
     }
+    if let Some(t) = h.cloud_hmac_secret {
+        std::env::set_var("THCLAWS_CLOUD_HMAC_SECRET", t);
+    }
+}
+
+/// A shared host's agent: `--multiuser`, with its members' folders under
+/// `base/<slug>/`, seeded from the agent's own folder. The owner and the
+/// Ed25519 key come from the host's env; the HMAC secret goes over stdin.
+fn member_args(cmd: &mut Command, m: &HostMembers, bot: &Bot) {
+    cmd.arg("--multiuser")
+        .arg("--multi-tenant-max-users")
+        .arg(m.max_users.to_string())
+        .arg("--multi-tenant-idle-timeout")
+        .arg(format!("{}s", m.idle_timeout_secs))
+        .env("THCLAWS_WORKSPACES_BASE", m.base.join(&bot.slug))
+        .env("THCLAWS_SHARED_DEF_SOURCE", &bot.dir);
+    match &m.owner_user_id {
+        Some(o) => cmd.env("THCLAWS_OWNER_USER_ID", o),
+        None => cmd.env_remove("THCLAWS_OWNER_USER_ID"),
+    };
 }
 
 /// Relay a child stream to the host's own stderr, prefixed, and keep the last
@@ -915,6 +980,7 @@ impl Bot {
             state_tx,
             _state_rx,
             stderr_tail: StdMutex::new(VecDeque::new()),
+            members: None,
         })
     }
 
@@ -934,6 +1000,7 @@ impl Bot {
             state_tx,
             _state_rx,
             stderr_tail: StdMutex::new(VecDeque::new()),
+            members: None,
         })
     }
 }
@@ -1293,11 +1360,60 @@ mod tests {
         assert_ne!(a, b);
     }
 
+    /// dev-plan/76 phase 3b: a shared host's agent runs multiuser, its members
+    /// under `base/<slug>/`, seeded from its own folder; the HMAC secret is
+    /// never in its env.
+    #[test]
+    fn a_shared_hosts_agent_runs_multiuser() {
+        let m = HostMembers {
+            hmac_secret: "s3cret".into(),
+            base: PathBuf::from("/workspace/.users"),
+            owner_user_id: Some("owner".into()),
+            max_users: 50,
+            idle_timeout_secs: 600,
+        };
+        let bot = Bot::fake_ready("book", "127.0.0.1:1".parse().unwrap(), "t");
+        let mut cmd = Command::new("thclaws");
+        member_args(&mut cmd, &m, &bot);
+        let std = cmd.as_std();
+        let args: Vec<_> = std
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"--multiuser".to_string()), "{args:?}");
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--multi-tenant-idle-timeout" && w[1] == "600s"));
+        let env: std::collections::HashMap<_, _> = std
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            env.get("THCLAWS_WORKSPACES_BASE").cloned().flatten(),
+            Some(
+                PathBuf::from("/workspace/.users/book")
+                    .display()
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            env.get("THCLAWS_OWNER_USER_ID").cloned().flatten(),
+            Some("owner".into())
+        );
+        assert!(!env.values().any(|v| v.as_deref() == Some("s3cret")));
+    }
+
     #[test]
     fn handover_is_one_line_and_round_trips() {
         let h = Handover {
             serve_token: "abc".into(),
             api_token: Some("def".into()),
+            cloud_hmac_secret: Some("ghi".into()),
         };
         let line = handover_line(&h);
         assert!(line.ends_with('\n'));
@@ -1306,6 +1422,7 @@ mod tests {
         let bare = Handover {
             serve_token: "abc".into(),
             api_token: None,
+            cloud_hmac_secret: None,
         };
         assert_eq!(parse_handover(&handover_line(&bare)), Some(bare));
         assert_eq!(parse_handover(""), None);

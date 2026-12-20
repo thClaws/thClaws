@@ -44,6 +44,7 @@ pub struct DeployArgs {
 
 const ALLOWED_TOP_LEVEL: &[&str] = &[
     "settings.json",
+    "action-rules.json",
     "mcp.json",
     "AGENTS.md",
     "agents",

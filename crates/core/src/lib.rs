@@ -60,6 +60,8 @@ pub mod error;
 // reference it, and its deps (tokio-tungstenite, futures, reqwest) are
 // all base dependencies. The gui-only callers are the IPC arms.
 pub mod browser_cdp;
+pub mod browser_handoff;
+pub mod email;
 #[cfg(feature = "gui")]
 pub mod event_render;
 pub mod external_url;
@@ -77,9 +79,13 @@ pub mod instructions;
 #[cfg(feature = "gui")]
 pub mod ipc;
 pub mod kms;
+pub mod kms_retention;
 pub mod kms_sources;
 pub mod kms_trash;
 pub mod kms_verify;
+pub mod room;
+pub mod room_desk;
+pub mod webhook;
 // dev-plan/36 Tier 1: BM25-ranked KMS search + native Thai segmenter.
 // Both gated behind the `kms_search_index` Cargo feature (opt-in
 // forever per D3) so users / operators without KMSes don't pay the
@@ -115,10 +121,12 @@ pub mod recent_dirs;
 pub mod remote_agent;
 pub mod repl;
 pub mod research;
+pub mod retrieved;
 pub mod sandbox;
 pub mod schedule;
 pub mod schedule_presets;
 pub mod sdk_mcp;
+pub mod secret_redact;
 pub mod secrets;
 pub mod sensitive;
 #[cfg(feature = "gui")]

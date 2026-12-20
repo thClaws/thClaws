@@ -9,6 +9,7 @@ type WorkspaceNotice = {
 import {
   Terminal,
   MessageSquare,
+  MessagesSquare,
   FolderTree,
   Users,
   FolderOpen,
@@ -26,6 +27,7 @@ import { TerminalView } from "./components/TerminalView";
 import { ChatView } from "./components/ChatView";
 import { FilesView } from "./components/FilesView";
 import { TeamView } from "./components/TeamView";
+import { RoomsView } from "./components/RoomsView";
 import { UITab } from "./components/UITab";
 import { ShellTab } from "./components/ShellTab";
 import { BrowserView } from "./components/BrowserView";
@@ -69,7 +71,7 @@ import { DesktopUpdateBanner } from "./components/DesktopUpdateBanner";
 import { ConfinementBanner } from "./components/ConfinementBanner";
 import { TrustBanner } from "./components/TrustBanner";
 
-type Tab = "terminal" | "chat" | "files" | "team" | "ui" | "shell" | "browser";
+type Tab = "terminal" | "chat" | "files" | "team" | "rooms" | "ui" | "shell" | "browser";
 
 // Fires `frontend_ready` once on mount. Mounted only after both
 // startup modals (working-directory + secrets-backend) dismiss, so
@@ -87,6 +89,8 @@ const ALL_TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
   { id: "terminal", label: "Terminal", icon: <Terminal size={14} /> },
   { id: "files", label: "Files", icon: <FolderTree size={14} /> },
   { id: "team", label: "Team", icon: <Users size={14} /> },
+  // dev-plan/78 phase 10a: open rooms on thClaws Cloud.
+  { id: "rooms", label: "Rooms", icon: <MessagesSquare size={14} /> },
   // dev-plan/33 Tier 2: GUI Shell picker (iframe-loaded installable
   // domain frontends). Renamed from "Shell" → "UI" once the new
   // PTY-backed Shell tab took the name.
@@ -363,10 +367,20 @@ function StartupModal({
         // workspace lands on the GUI shell instead of always defaulting
         // to Terminal. Pass through to onStart so App.tsx can seed
         // useState<Tab> before the main UI mounts.
+        // dev-plan/78 C3b: a hand-off link opens the Browser tab.
+        const linkedTab = (() => {
+          try {
+            return new URLSearchParams(window.location.search).get("tab");
+          } catch {
+            return null;
+          }
+        })();
         const initialTab =
-          typeof msg.initial_tab === "string"
-            ? (msg.initial_tab as Tab)
-            : undefined;
+          linkedTab === "browser"
+            ? ("browser" as Tab)
+            : typeof msg.initial_tab === "string"
+              ? (msg.initial_tab as Tab)
+              : undefined;
         if (msg.needs_modal === false && !force) {
           onStart(msg.path as string, initialTab);
         } else {
@@ -1363,6 +1377,7 @@ export default function App() {
                 )}
                 {id === "files" && <FilesView active={isActive} />}
                 {id === "team" && <TeamView />}
+                {id === "rooms" && <RoomsView active={isActive} />}
                 {id === "ui" && (
                   <UITab active={isActive} fullscreen={fullscreen} />
                 )}

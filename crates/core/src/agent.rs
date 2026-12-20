@@ -1766,9 +1766,17 @@ impl Agent {
                         .map(|k| k.is_local())
                         .unwrap_or(false)
                 });
+                let (wire_system, messages) =
+                    match crate::prompts::split_workspace_context(&system) {
+                        Some((shared, own)) => (
+                            shared.to_string(),
+                            crate::prompts::with_workspace_context(messages, own),
+                        ),
+                        None => (system.clone(), messages),
+                    };
                 let mut req = StreamRequest {
                     model: active_model.clone(),
-                    system: if system.is_empty() { None } else { Some(system.clone()) },
+                    system: if wire_system.is_empty() { None } else { Some(wire_system) },
                     messages,
                     tools: tool_defs,
                     max_tokens: request_max_tokens,
@@ -1873,6 +1881,11 @@ impl Agent {
                 // text deltas, so the tail of a chunk that might still become
                 // one is held until the next chunk (flushed after the loop).
                 let mut mask_pending = String::new();
+                // Secrets are held back the same way: a key can straddle
+                // deltas too. Runs before the PII un-masker.
+                crate::secret_redact::refresh_env();
+                let mut text_redactor = crate::secret_redact::StreamRedactor::default();
+                let mut thinking_redactor = crate::secret_redact::StreamRedactor::default();
                 // L4 (M6.17): id → parse error message for any tool use
                 // whose JSON input failed to parse mid-stream. The per-
                 // tool dispatch loop emits a synthetic error tool_result
@@ -1883,6 +1896,10 @@ impl Agent {
                 while let Some(ev) = assembled.next().await {
                     match ev? {
                         AssembledEvent::Text(s) => {
+                            let s = text_redactor.feed(&s);
+                            if s.is_empty() {
+                                continue;
+                            }
                             match &masker {
                                 // Persist the plain reading, show the marked
                                 // one: history and tools must never carry the
@@ -1907,6 +1924,10 @@ impl Agent {
                             // reasoning_content to round-trip), and also
                             // surface live so chat surfaces can render
                             // a dimmed reasoning block as the model thinks.
+                            let s = thinking_redactor.feed(&s);
+                            if s.is_empty() {
+                                continue;
+                            }
                             turn_thinking.push_str(&s);
                             yield AgentEvent::Thinking(s);
                         }
@@ -1984,6 +2005,27 @@ impl Agent {
                     }
                 }
 
+                let tail = thinking_redactor.flush();
+                if !tail.is_empty() {
+                    turn_thinking.push_str(&tail);
+                    yield AgentEvent::Thinking(tail);
+                }
+                let tail = text_redactor.flush();
+                if !tail.is_empty() {
+                    match &masker {
+                        Some(m) => {
+                            let r = m.feed(&mut mask_pending, &tail);
+                            if !r.is_empty() {
+                                turn_text.push_str(&r.plain);
+                                yield AgentEvent::Text(r.display);
+                            }
+                        }
+                        None => {
+                            turn_text.push_str(&tail);
+                            yield AgentEvent::Text(tail);
+                        }
+                    }
+                }
                 // Whatever the un-masker was still holding for a possible
                 // placeholder is plain text now that the stream is over.
                 if let Some(m) = &masker {
@@ -2121,10 +2163,19 @@ impl Agent {
                         })
                         .filter(|(id, _, _)| !turn_parse_errors.iter().any(|(eid, _)| eid == id))
                         .collect();
+                    // A call an `actions` rule refuses goes through the
+                    // sequential loop, which records and reports the refusal.
                     let all_parallelizable = exec.len() >= 2
-                        && exec.iter().all(|(_, name, _)| {
-                            tools.get(name).map(|t| t.parallelizable()).unwrap_or(false)
-                                && !crate::payments::is_payment_tool(name)
+                        && exec.iter().all(|(_, name, input)| {
+                            tools.get(name).is_some_and(|t| {
+                                t.parallelizable()
+                                    && crate::policy::actions::refusal(
+                                        name,
+                                        input,
+                                        t.requires_approval(input),
+                                    )
+                                    .is_none()
+                            }) && !crate::payments::is_payment_tool(name)
                         });
                     if all_parallelizable {
                         let futs = exec.into_iter().map(|(id, name, input)| {
@@ -2144,15 +2195,48 @@ impl Agent {
                                 } else {
                                     None
                                 };
+                                let checked = crate::policy::actions::check(
+                                    &name,
+                                    &input,
+                                    tool.requires_approval(&input),
+                                );
+                                let mut denied_by = "hook";
+                                let mut intent_id: Option<String> = None;
+                                let hook_denied = match hook_denied {
+                                    Some(r) => Some(r),
+                                    None => match crate::audit::record_intent(crate::audit::Intent {
+                                        tool_use_id: &id,
+                                        tool: tool.as_ref(),
+                                        input: &input,
+                                        decision: crate::audit::record::Decision::Allow,
+                                        decided_by: "auto",
+                                        approved_by_person: false,
+                                        checked: checked.as_ref(),
+                                    })
+                                    .await
+                                    {
+                                        Ok(iid) => {
+                                            intent_id = iid;
+                                            None
+                                        }
+                                        Err(msg) => {
+                                            denied_by = "audit";
+                                            Some(msg)
+                                        }
+                                    },
+                                };
                                 let started = std::time::Instant::now();
                                 let tool_result = match &hook_denied {
+                                    Some(reason) if denied_by == "audit" => {
+                                        Err(crate::error::Error::Tool(reason.clone()))
+                                    }
                                     Some(reason) => Err(crate::error::Error::Tool(format!(
                                         "blocked by policy: {reason}"
                                     ))),
-                                    None => {
+                                    None => crate::secret_redact::redact_result(
                                         scope_tool_model(model.clone(), tool.call_multimodal(input.clone()))
-                                            .await
-                                    }
+                                            .await,
+                                    ),
                                 };
                                 let duration_ms = started.elapsed().as_millis() as u64;
                                 let ui_resource = if tool_result.is_ok() {
@@ -2160,13 +2244,13 @@ impl Agent {
                                 } else {
                                     None
                                 };
-                                (id, name, tool_result, ui_resource, (tool, input, duration_ms, hook_denied))
+                                (id, name, tool_result, ui_resource, (tool, input, duration_ms, hook_denied, denied_by, intent_id))
                             }
                         });
                         // join_all preserves input order → result_blocks +
                         // events stay in the model's tool_use order.
                         let results = futures::future::join_all(futs).await;
-                        for (id, name, tool_result, ui_resource, (audit_tool, audit_input, duration_ms, hook_denied)) in results {
+                        for (id, name, tool_result, ui_resource, (audit_tool, audit_input, duration_ms, hook_denied, denied_by, intent_id)) in results {
                             let (content, is_error) = match &tool_result {
                                 Ok(c) => {
                                     let truncated = match c {
@@ -2191,7 +2275,7 @@ impl Agent {
                             };
                             match &hook_denied {
                                 Some(reason) => crate::audit::record_denied(
-                                    &id, audit_tool.as_ref(), &audit_input, "hook", reason,
+                                    &id, audit_tool.as_ref(), &audit_input, denied_by, reason,
                                 ),
                                 None => crate::audit::record_tool_call(crate::audit::ToolCall {
                                     tool_use_id: &id,
@@ -2202,6 +2286,7 @@ impl Agent {
                                     output: &content.to_text(),
                                     is_error,
                                     duration_ms,
+                                    intent_id: intent_id.as_deref(),
                                 }),
                             }
                             if let Some(h) = &hooks {
@@ -2370,6 +2455,181 @@ impl Agent {
                         continue;
                     }
 
+                    // dev-plan/77 stopgap: org knowledge searches with the owner's
+                    // key, and a chat-app turn does not say who is asking. Lifted
+                    // once the gateway checks on-behalf-of: the turn then asks as
+                    // the owner's bot.
+                    if crate::tools::ask::is_line_driven_turn()
+                        && crate::providers::thclaws_gateway::is_org_rag_tool(name)
+                        && !crate::providers::thclaws_gateway::org_rag_on_behalf_enabled()
+                    {
+                        crate::audit::record_denied(
+                            &id,
+                            tool.as_ref(),
+                            input,
+                            "policy",
+                            "organisation knowledge is not available to chat-app users",
+                        );
+                        let blocked = "Blocked: organisation knowledge cannot be searched from a \
+                             chat app (LINE, Telegram, Messenger) yet, because it would use the \
+                             workspace owner's access for whoever is chatting. Do not try again \
+                             another way. Answer without it, and tell the user it is available \
+                             in the thClaws app."
+                            .to_string();
+                        result_blocks.push(ContentBlock::ToolResult {
+                            tool_use_id: id.clone(),
+                            content: blocked.clone().into(),
+                            is_error: true,
+                        });
+                        yield AgentEvent::ToolCallResult {
+                            id: id.clone(),
+                            name: name.clone(),
+                            output: Err(blocked),
+                            ui_resource: None,
+                        };
+                        continue;
+                    }
+
+                    // dev-plan/76: per-call rules from the signed policy and the
+                    // unsigned workspace and personal rules files.
+                    let action_check =
+                        crate::policy::actions::check(name, input, tool.requires_approval(input));
+                    // An `ask` rule goes to a person (phase 3): the member who
+                    // started the turn in multiuser, the window or chat user
+                    // elsewhere. No reply in time, or nobody to ask, is a no.
+                    let mut policy_approved = false;
+                    let mut ask_blocked: Option<(String, &'static str)> = None;
+                    if let Some((d, v)) = action_check
+                        .as_ref()
+                        .filter(|(_, v)| v.effect == crate::policy::actions::Effect::Ask)
+                    {
+                        let by = v.by;
+                        let reason = v
+                            .reason
+                            .clone()
+                            .unwrap_or_else(|| "a person's approval is required".into());
+                        let shown = format!("{}: {reason}", by.title());
+                        // dev-plan/78 C3a: the person approves what the page
+                        // says the element is, not what the model called it.
+                        let shown = match &d.target {
+                            crate::policy::actions::Target::Element { url, role, name } => {
+                                format!("{shown}\nOn the page: {role} \"{name}\" ({url})")
+                            }
+                            crate::policy::actions::Target::Unknown if d.browser => format!(
+                                "{shown}\nOn the page: an element the page did not name to us"
+                            ),
+                            _ => shown,
+                        };
+                        // dev-plan/78 C3b: the person can look at the page
+                        // before deciding.
+                        let shown = match d
+                            .browser
+                            .then(|| std::env::current_dir().ok())
+                            .flatten()
+                            .and_then(|c| crate::browser_handoff::live_view_link(&c))
+                        {
+                            Some(l) => format!("{shown}\nLive view: {l}"),
+                            None => shown,
+                        };
+                        let wait = crate::policy::actions::ask_timeout();
+                        let outcome = if approver.can_ask_a_person() {
+                            let req = ApprovalRequest {
+                                tool_name: name.clone(),
+                                input: input.clone(),
+                                summary: Some(match tool.approval_summary(input) {
+                                    Some(s) => format!("{shown}\n{s}"),
+                                    None => shown.clone(),
+                                }),
+                                originator: origin.clone(),
+                            };
+                            let asked_at = std::time::Instant::now();
+                            match tokio::time::timeout(
+                                wait + std::time::Duration::from_secs(5),
+                                approver.approve_required(&req, &shown, wait),
+                            )
+                            .await
+                            {
+                                // The approver denies on its own timeout; tell that
+                                // apart from a person saying no, or the model asks
+                                // the user to approve a request that is gone.
+                                Ok(ApprovalDecision::Deny) if asked_at.elapsed() < wait => {
+                                    Some("was refused by the person asked")
+                                }
+                                Ok(ApprovalDecision::Deny) | Err(_) => {
+                                    Some(EXPIRED)
+                                }
+                                Ok(_) => None,
+                            }
+                        } else {
+                            Some("needs a person's approval, and nobody can be asked from here")
+                        };
+                        match outcome {
+                            None => policy_approved = true,
+                            Some(why) => {
+                                let who = if approver.can_ask_a_person() {
+                                    approver.audit_kind()
+                                } else {
+                                    "policy"
+                                };
+                                let next = if why == EXPIRED {
+                                    "The approval request has closed, so nothing is waiting for an \
+                                     answer any more; tell the user nothing was done and that they \
+                                     can ask again when they are there to approve it."
+                                } else {
+                                    "Tell the user it needs approval."
+                                };
+                                ask_blocked = Some((
+                                    format!(
+                                        "Blocked: this {name} call {why} under {by}. Reason: {reason}. \
+                                         It did not run. Do not retry it in another form. {next}",
+                                        by = by.label()
+                                    ),
+                                    who,
+                                ));
+                            }
+                        }
+                    }
+                    if let Some((blocked, who)) = ask_blocked {
+                        crate::audit::record_denied(&id, tool.as_ref(), input, who, &blocked);
+                        result_blocks.push(ContentBlock::ToolResult {
+                            tool_use_id: id.clone(),
+                            content: blocked.clone().into(),
+                            is_error: true,
+                        });
+                        yield AgentEvent::ToolCallResult {
+                            id: id.clone(),
+                            name: name.clone(),
+                            output: Err(blocked),
+                            ui_resource: None,
+                        };
+                        continue;
+                    }
+                    if let Some(blocked) = action_check
+                        .as_ref()
+                        .filter(|(_, v)| v.effect == crate::policy::actions::Effect::Deny)
+                        .and_then(|(_, v)| crate::policy::actions::refusal_message(name, v))
+                    {
+                        crate::audit::record_denied(
+                            &id,
+                            tool.as_ref(),
+                            input,
+                            "policy",
+                            &blocked,
+                        );
+                        result_blocks.push(ContentBlock::ToolResult {
+                            tool_use_id: id.clone(),
+                            content: blocked.clone().into(),
+                            is_error: true,
+                        });
+                        yield AgentEvent::ToolCallResult {
+                            id: id.clone(),
+                            name: name.clone(),
+                            output: Err(blocked),
+                            ui_resource: None,
+                        };
+                        continue;
+                    }
+
                     if matches!(permission_mode, PermissionMode::Plan)
                         && tool.requires_approval(input)
                     {
@@ -2447,9 +2707,14 @@ impl Agent {
                     // escape hatch (an AutoApprover sink still auto-yeses).
                     let force_ask = ask_tools.iter().any(|t| t.as_str() == name)
                         || tool.forces_approval(input);
-                    let needs_approval = force_ask
-                        || (permission_mode.asks_for_approval() && tool.requires_approval(input));
-                    let mut audit_decision = (crate::audit::record::Decision::Allow, "auto");
+                    let needs_approval = !policy_approved
+                        && (force_ask
+                            || (permission_mode.asks_for_approval() && tool.requires_approval(input)));
+                    let mut audit_decision = if policy_approved {
+                        (crate::audit::record::Decision::Allow, approver.audit_kind())
+                    } else {
+                        (crate::audit::record::Decision::Allow, "auto")
+                    };
                     let review_shadow = name == "Bash" && crate::bash_review::shadow_enabled();
                     if review_shadow {
                         if let Some(cmd) = input.get("command").and_then(|c| c.as_str()) {
@@ -2529,6 +2794,34 @@ impl Agent {
                     } else {
                         None
                     };
+                    // dev-plan/76 step 3: record the intent before acting. A
+                    // required intent that no sink took refuses the call.
+                    let mut denied_by = "hook";
+                    let mut intent_id: Option<String> = None;
+                    let hook_denied = match hook_denied {
+                        Some(r) => Some(r),
+                        None => match crate::audit::record_intent(crate::audit::Intent {
+                            tool_use_id: &id,
+                            tool: tool.as_ref(),
+                            input,
+                            decision: audit_decision.0,
+                            decided_by: audit_decision.1,
+                            approved_by_person: policy_approved
+                                || (needs_approval && audit_decision.1 != "auto"),
+                            checked: action_check.as_ref(),
+                        })
+                        .await
+                        {
+                            Ok(iid) => {
+                                intent_id = iid;
+                                None
+                            }
+                            Err(msg) => {
+                                denied_by = "audit";
+                                Some(msg)
+                            }
+                        },
+                    };
 
                     // ToolCallStart was yielded at parse time (see the
                     // assembled-event loop above) so the UI shows the
@@ -2556,6 +2849,9 @@ impl Agent {
                         None
                     };
                     let tool_result = match (&hook_denied, &external_pay) {
+                        (Some(reason), _) if denied_by == "audit" => {
+                            Err(crate::error::Error::Tool(reason.clone()))
+                        }
                         (Some(reason), _) => {
                             Err(crate::error::Error::Tool(format!("blocked by policy: {reason}")))
                         }
@@ -2563,11 +2859,13 @@ impl Agent {
                             Err(crate::error::Error::Tool(denied.clone()))
                         }
                         (None, _) => {
-                            crate::payments::scope(
-                                pay_ctx.clone(),
-                                scope_tool_model(model.clone(), tool.call_multimodal(input.clone())),
+                            crate::secret_redact::redact_result(
+                                crate::payments::scope(
+                                    pay_ctx.clone(),
+                                    scope_tool_model(model.clone(), tool.call_multimodal(input.clone())),
+                                )
+                                .await,
                             )
-                            .await
                         }
                     };
                     if let Some((Ok(auth), q)) = &external_pay {
@@ -2579,6 +2877,14 @@ impl Agent {
                         );
                     }
                     let duration_ms = started.elapsed().as_millis() as u64;
+                    // dev-plan/78 C3a: the page a browser tool leaves behind is
+                    // what the next click is checked against.
+                    let mut page_hint = None;
+                    if let Ok(c) = &tool_result {
+                        if crate::policy::browser_page::browser_leaf(&name).is_some() {
+                            page_hint = crate::policy::browser_page::observe(&name, &c.to_text());
+                        }
+                    }
 
                     let (content, is_error) = match &tool_result {
                         Ok(c) => {
@@ -2587,6 +2893,14 @@ impl Agent {
                             // Read) are passed through unchanged.
                             let truncated = match c {
                                 crate::types::ToolResultContent::Text(s) => {
+                                    let with_hint;
+                                    let s = match page_hint {
+                                        Some(h) => {
+                                            with_hint = format!("{s}\n\n{h}");
+                                            &with_hint
+                                        }
+                                        None => s,
+                                    };
                                     crate::types::ToolResultContent::Text(maybe_truncate_to_disk(s))
                                 }
                                 crate::types::ToolResultContent::Blocks(_) => c.clone(),
@@ -2622,7 +2936,7 @@ impl Agent {
                     };
                     match &hook_denied {
                         Some(reason) => {
-                            crate::audit::record_denied(&id, tool.as_ref(), input, "hook", reason)
+                            crate::audit::record_denied(&id, tool.as_ref(), input, denied_by, reason)
                         }
                         None => crate::audit::record_tool_call(crate::audit::ToolCall {
                             tool_use_id: &id,
@@ -2633,6 +2947,7 @@ impl Agent {
                             output: &content.to_text(),
                             is_error,
                             duration_ms,
+                            intent_id: intent_id.as_deref(),
                         }),
                     }
 
@@ -2822,6 +3137,8 @@ impl Agent {
 /// text + JSON framing + images) stays within the cap. Conservative — leaves
 /// headroom for the non-image parts (a large CLAUDE.md/skills/memory cascade
 /// can be hundreds of KB).
+const EXPIRED: &str = "got no answer before the approval request expired";
+
 const OUTGOING_IMAGE_BUDGET_BYTES: usize = 3_500_000;
 
 /// Long edge to shrink images toward when the payload is over budget. Tighter

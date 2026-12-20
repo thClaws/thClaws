@@ -32,6 +32,10 @@ pub enum Why {
     Delete,
     Overwrite,
     Drop,
+    /// dev-plan/77 M2: older than the KMS's retention.
+    Expire,
+    /// dev-plan/77 M3: `/kms forget`.
+    Forget,
 }
 
 impl Why {
@@ -40,6 +44,8 @@ impl Why {
             Why::Delete => "delete",
             Why::Overwrite => "overwrite",
             Why::Drop => "drop",
+            Why::Expire => "expire",
+            Why::Forget => "forget",
         }
     }
 }
@@ -100,10 +106,14 @@ pub fn keep_before_overwrite(kref: &KmsRef, rel: &str, next: &[u8]) {
 /// overwrite this is refused when it cannot be kept: the caller was about
 /// to destroy the only copy.
 pub fn move_to_trash(kref: &KmsRef, rel: &str) -> Result<PathBuf> {
+    move_to_trash_as(kref, rel, Why::Delete)
+}
+
+pub fn move_to_trash_as(kref: &KmsRef, rel: &str, why: Why) -> Result<PathBuf> {
     let from = kref.root.join(rel);
     let trash = kref.root.join(TRASH_DIR);
     let to = trash
-        .join(format!("{}-{}", stamp(), Why::Delete.as_str()))
+        .join(format!("{}-{}", stamp(), why.as_str()))
         .join(rel);
     if let Some(p) = to.parent() {
         std::fs::create_dir_all(p)
@@ -137,6 +147,22 @@ pub fn drop_kms(kref: &KmsRef) -> Result<PathBuf> {
     })?;
     prune(&trash);
     Ok(to)
+}
+
+/// dev-plan/77 M3 `--purge`: destroy every kept version whose text
+/// `hit` matches, so a forgotten term does not wait out [`KEEP_DAYS`].
+/// Returns how many files went.
+pub fn purge_where(kref: &KmsRef, hit: impl Fn(&str) -> bool) -> usize {
+    let mut n = 0;
+    for t in list(kref) {
+        let text = std::fs::read(&t.path)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        if hit(&text) && std::fs::remove_file(&t.path).is_ok() {
+            n += 1;
+        }
+    }
+    n
 }
 
 #[derive(Debug, Clone)]
@@ -188,7 +214,7 @@ pub struct TrashRow {
     pub entry: String,
     /// The stamp rendered for a reader: `2026-09-20 11:04:12 UTC`.
     pub when: String,
-    /// `delete` | `overwrite` | `drop` — what put it here.
+    /// `delete` | `overwrite` | `drop` | `expire` | `forget` — what put it here.
     pub why: String,
     /// `page` or `source`.
     pub kind: String,

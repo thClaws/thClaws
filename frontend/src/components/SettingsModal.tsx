@@ -45,6 +45,7 @@ function isSentinel(s: string): boolean {
 }
 
 const PROVIDER_LABELS: Record<string, string> = {
+  "sis-hub": "SIS Hub Gateway",
   anthropic: "Anthropic",
   openai: "OpenAI",
   openrouter: "OpenRouter",
@@ -203,7 +204,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     providers.set(e.provider, entry);
   });
   const llmEntries = Array.from(providers.entries()).filter(
-    ([, row]) => (row.key?.kind ?? "provider") !== "service",
+    ([provider, row]) => (row.key?.kind ?? "provider") !== "service" && provider !== "sis-hub",
   );
   // Group LLM providers like `/providers`: Featured (gateway-routable) first,
   // then Additional (BYOK). Backend already returns them in display order, so
@@ -214,6 +215,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     ([provider, row]) => row.key?.kind === "service" && provider !== "aiserver",
   );
   const aiserverRow = providers.get("aiserver");
+  const sisHubRow = providers.get("sis-hub");
 
   const handleSaveKey = (provider: string) => {
     const key = (keyDrafts[provider] ?? "").trim();
@@ -316,6 +318,35 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         </p>
 
         <div className="flex flex-col gap-3">
+          {sisHubRow && (
+            <>
+              <div
+                className="text-[10px] uppercase tracking-wider"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                SIS Hub Gateway
+              </div>
+              <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                Paste the <span className="font-mono">gw_</span> key from your organisation's
+                admin. The endpoint is built in, and the models listed are the ones your key
+                may use.
+              </p>
+              {renderProviderCard(
+                "sis-hub",
+                sisHubRow,
+                keyDrafts,
+                setKeyDrafts,
+                urlDrafts,
+                setUrlDrafts,
+                handleSaveKey,
+                handleClearKey,
+                handleSaveUrl,
+                handleClearUrl,
+                busy,
+                flash,
+              )}
+            </>
+          )}
           <CloudSection />
           <AgentIdentitySection />
           <AutoLearnSection />

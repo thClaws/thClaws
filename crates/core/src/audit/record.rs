@@ -9,10 +9,14 @@ pub const SCHEMA_JSON: &str = include_str!("record.v1.schema.json");
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Event {
+    ToolIntent,
     ToolCall,
     ToolDenied,
     SessionStart,
     SessionEnd,
+    /// dev-plan/77 M3: `/kms forget` ran. `input_sha256` is the term's
+    /// digest; `summary` the counts. The term itself is never written.
+    MemoryForget,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -29,6 +33,8 @@ pub enum ToolKind {
 pub enum ActorKind {
     Sso,
     Multiuser,
+    /// A cloud runner's owner, from `THCLAWS_OWNER` set by the control plane.
+    Cloud,
     Os,
 }
 
@@ -61,6 +67,52 @@ pub struct Confine {
     pub enforced: bool,
 }
 
+/// What a `tool_intent` says the call is about to do (dev-plan/76 step 1).
+#[derive(Debug, Clone, Serialize)]
+pub struct Action {
+    pub verb: crate::policy::actions::Verb,
+    pub target: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inside_workspace: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external: Option<bool>,
+    /// dev-plan/78 C3a: the browser element, as the page named it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub element: Option<serde_json::Value>,
+    /// The `actions` rule effect that let it through, when a rule set is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effect: Option<crate::policy::actions::Effect>,
+}
+
+impl Action {
+    pub fn of(
+        d: &crate::policy::actions::ActionDescriptor,
+        effect: Option<crate::policy::actions::Effect>,
+    ) -> Self {
+        use crate::policy::actions::Target;
+        Self {
+            verb: d.verb,
+            target: match d.target {
+                Target::Paths { .. } => "paths",
+                Target::Host { .. } => "host",
+                Target::Recipients { .. } => "recipients",
+                Target::Command { .. } => "command",
+                Target::Element { .. } => "element",
+                Target::Unknown => "unknown",
+            },
+            inside_workspace: d.inside_workspace,
+            external: d.external,
+            element: match &d.target {
+                Target::Element { url, role, name } => {
+                    Some(serde_json::json!({ "url": url, "role": role, "name": name }))
+                }
+                _ => None,
+            },
+            effect,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Record {
     pub v: u8,
@@ -76,6 +128,9 @@ pub struct Record {
     pub tool_kind: Option<ToolKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp_server: Option<String>,
+    /// Links a `tool_intent` to the `tool_call` / `tool_denied` after it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intent_id: Option<String>,
     pub actor: Actor,
     pub host: Host,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -84,6 +139,12 @@ pub struct Record {
     pub decided_by: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deny_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<Action>,
+    /// `tool_intent` only: the call refuses to run unless this record is
+    /// written (`policies.audit.require_intent_for`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confine: Option<Confine>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -114,11 +175,14 @@ impl Record {
             tool: None,
             tool_kind: None,
             mcp_server: None,
+            intent_id: None,
             actor,
             host,
             decision: None,
             decided_by: None,
             deny_reason: None,
+            action: None,
+            required: None,
             confine: None,
             targets: None,
             summary: None,
@@ -235,6 +299,64 @@ mod tests {
         r.decision = Some(Decision::Allow);
         let v: serde_json::Value = serde_json::from_str(&r.to_line()).unwrap();
         assert!(validator().validate(&v).is_err());
+    }
+
+    #[test]
+    fn intent_record_validates_and_needs_an_intent_id() {
+        let mut r = Record::base(Event::ToolIntent, "s".into(), 2, actor(), host());
+        r.tool_use_id = Some("t".into());
+        r.tool = Some("Bash".into());
+        r.tool_kind = Some(ToolKind::Builtin);
+        r.decision = Some(Decision::Allow);
+        r.decided_by = Some("gui");
+        r.input_sha256 = Some(sha256_hex(b"{}"));
+        r.action = Some(Action {
+            verb: crate::policy::actions::Verb::Delete,
+            target: "paths",
+            inside_workspace: Some(true),
+            external: None,
+            element: None,
+            effect: Some(crate::policy::actions::Effect::Allow),
+        });
+        r.required = Some(true);
+        let v: serde_json::Value = serde_json::from_str(&r.to_line()).unwrap();
+        assert!(
+            validator().validate(&v).is_err(),
+            "intent without intent_id"
+        );
+        r.intent_id = Some("i-0123456789abcdef".into());
+        let v: serde_json::Value = serde_json::from_str(&r.to_line()).unwrap();
+        assert!(validator().validate(&v).is_ok(), "{}", r.to_line());
+
+        let mut call = Record::base(Event::ToolCall, "s".into(), 2, actor(), host());
+        call.tool_use_id = Some("t".into());
+        call.tool = Some("Bash".into());
+        call.tool_kind = Some(ToolKind::Builtin);
+        call.decision = Some(Decision::Allow);
+        call.decided_by = Some("audit");
+        call.input_sha256 = Some(sha256_hex(b"{}"));
+        call.output_sha256 = Some(sha256_hex(b"ok"));
+        call.is_error = Some(false);
+        call.duration_ms = Some(1);
+        call.intent_id = r.intent_id.clone();
+        let v: serde_json::Value = serde_json::from_str(&call.to_line()).unwrap();
+        assert!(validator().validate(&v).is_ok(), "{}", call.to_line());
+    }
+
+    #[test]
+    fn cloud_actor_validates() {
+        let r = Record::base(
+            Event::SessionStart,
+            "s".into(),
+            0,
+            Actor {
+                kind: ActorKind::Cloud,
+                id: "sales@example.com".into(),
+            },
+            host(),
+        );
+        let v: serde_json::Value = serde_json::from_str(&r.to_line()).unwrap();
+        assert!(validator().validate(&v).is_ok(), "{}", r.to_line());
     }
 
     #[test]
