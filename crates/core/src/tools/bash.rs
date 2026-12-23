@@ -204,7 +204,11 @@ impl Tool for BashTool {
             Some(ref srv) => {
                 let venv_activate = resolved_cwd.join(".venv/bin/activate");
                 if venv_activate.exists() {
-                    format!("source {} && {}", venv_activate.display(), srv)
+                    format!(
+                        ". {} && {}",
+                        shell_words::quote(&venv_activate.to_string_lossy()),
+                        srv
+                    )
                 } else {
                     srv.clone()
                 }
@@ -665,19 +669,17 @@ fn maybe_wrap_with_venv(cmd: &str, cwd: &std::path::Path) -> String {
         return cmd.to_string();
     }
     let venv_dir = cwd.join(".venv");
+    let venv_q = shell_words::quote(&venv_dir.to_string_lossy()).into_owned();
+    let activate_q =
+        shell_words::quote(&venv_dir.join("bin/activate").to_string_lossy()).into_owned();
     if venv_dir.join("bin/activate").exists() {
         // venv exists but isn't activated — activate it.
         eprintln!("\x1b[33m[auto-activating .venv before pip]\x1b[0m");
-        format!("source {}/bin/activate && {}", venv_dir.display(), cmd)
+        format!(". {} && {}", activate_q, cmd)
     } else {
         // No venv at all — create + activate.
         eprintln!("\x1b[33m[creating .venv and activating before pip]\x1b[0m");
-        format!(
-            "python3 -m venv {} && source {}/bin/activate && {}",
-            venv_dir.display(),
-            venv_dir.display(),
-            cmd
-        )
+        format!("python3 -m venv {} && . {} && {}", venv_q, activate_q, cmd)
     }
 }
 
@@ -2793,7 +2795,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let wrapped = maybe_wrap_with_venv("pip install fastapi", dir.path());
         assert!(wrapped.contains("python3 -m venv"));
-        assert!(wrapped.contains("source"));
+        assert!(wrapped.contains(" . "));
         assert!(wrapped.contains("pip install fastapi"));
     }
 
@@ -2808,7 +2810,7 @@ mod tests {
             !wrapped.contains("python3 -m venv"),
             "should not recreate venv"
         );
-        assert!(wrapped.contains("source"));
+        assert!(wrapped.contains(". "));
         assert!(wrapped.contains("activate"));
     }
 
@@ -2866,7 +2868,7 @@ mod tests {
         std::fs::create_dir_all(&venv).unwrap();
         std::fs::write(venv.join("activate"), "").unwrap();
         let wrapped = maybe_wrap_with_venv("uvicorn main:app --port 8800", dir.path());
-        assert!(wrapped.contains("source"));
+        assert!(wrapped.contains(". "));
         assert!(wrapped.contains("activate"));
         assert!(wrapped.contains("uvicorn main:app --port 8800"));
     }

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`pip install` in the Bash tool** now creates and activates `.venv` when the folder path has a space or when `/bin/sh` is dash (it used `source`, which dash lacks, and left the path unquoted).
+
 ## [0.160.0] — 2026-12-20
 
 A release for organisations: every action can be judged by a rule and recorded before it runs, organisation knowledge is searched with the asker's own rights, memory can expire and be forgotten, and agents start work by themselves from webhooks, email and shared rooms.
