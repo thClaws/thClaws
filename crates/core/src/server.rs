@@ -385,6 +385,12 @@ pub async fn run_on(
     crate::tools::set_gui_ask_sender(Some(ask_tx));
     let (ask_broadcast, _) = broadcast::channel::<String>(16);
     {
+        let b = ask_broadcast.clone();
+        crate::browser_handoff::add_frame_sink(move |f| {
+            let _ = b.send(f);
+        });
+    }
+    {
         let ask_broadcast_for_fwd = ask_broadcast.clone();
         let pending_asks_for_fwd = pending_asks.clone();
         tokio::spawn(async move {
@@ -486,9 +492,10 @@ pub async fn run_with_engine(
             // The pod was configured for "ask" — surface why it isn't honored
             // (rare, but shouldn't be silent).
             permission_notice = Some(
-                "“ask” permission mode isn't supported in shared (multiuser) workspaces — \
-                 tool approvals can't be routed to an individual user, so thClaws uses \
-                 auto-approve here. Your files stay isolated to your own workspace folder."
+                "“ask” permission mode isn't supported in shared (multiuser) workspaces, \
+                 so thClaws auto-approves tool calls here. Actions your organisation's \
+                 policy marks for approval still ask you, and only you. Your files stay \
+                 isolated to your own workspace folder."
                     .to_string(),
             );
             eprintln!(
@@ -1108,7 +1115,11 @@ async fn sync_trash(State(sync): State<SyncRoot>, Json(paths): Json<Vec<String>>
 /// group rather than a check copied into handlers. `/v1/*` keeps its
 /// own `THCLAWS_API_TOKEN` policy and is merged outside the gate.
 fn classic_router(state: ServeState) -> Router {
-    let single_user = state.multi_tenant.is_none();
+    // A multiuser pod has no bearer (identity is the gate), except an agent
+    // behind a shared host: it still requires the host's token, so a member's
+    // shell on loopback cannot reach it around the host (dev-plan/76 3b).
+    let single_user = state.multi_tenant.is_none()
+        || std::env::var("THCLAWS_SUPERVISED").ok().as_deref() == Some("1");
     // Mode C (cloud serve / browser SSH-tunnel): the React webapp
     // hosts gui-shells in iframes. Browser has no `thclaws://`
     // protocol handler, so expose the shell folders over HTTP
@@ -1136,6 +1147,12 @@ fn classic_router(state: ServeState) -> Router {
         // pod, so no cross-user concern (multi-tenant adds the
         // HMAC layer in build_shell_router).
         .route("/file-asset/{*rel}", get(serve_file_asset))
+        .route("/webhooks/{id}/run", post(serve_webhook_run))
+        .route(
+            "/email/run",
+            post(serve_email_run).layer(DefaultBodyLimit::max(crate::email::MAX_BODY_BYTES)),
+        )
+        .route("/room/run", post(serve_room_run))
         // Workspace sync (dev-plan/51): /cloud push|pull against the
         // workspace dir. Same auth surface as /upload — the cloud ingress
         // ForwardAuth gates hosted runners (and the multiuser_auth layer
@@ -1168,7 +1185,10 @@ fn classic_router(state: ServeState) -> Router {
 /// something a web page can talk to.
 ///
 /// Step 3 starts exactly one bot, named by a hand-edited `.thclaws/bots.json`.
-pub async fn run_supervisor(bind: SocketAddr) -> crate::error::Result<()> {
+pub async fn run_supervisor(
+    bind: SocketAddr,
+    members: Option<MultiTenantMode>,
+) -> crate::error::Result<()> {
     // A user-launched host is `--serve` whatever it binds; only the desktop
     // window's own host (run_supervisor_on, bound by the app) may stay on
     // loopback under allow_serve = false.
@@ -1180,7 +1200,7 @@ pub async fn run_supervisor(bind: SocketAddr) -> crate::error::Result<()> {
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
         .map_err(|e| crate::error::Error::Tool(format!("bind {bind}: {e}")))?;
-    run_supervisor_on(listener).await
+    run_supervisor_on(listener, members).await
 }
 
 /// Serve the host on a listener the caller already bound.
@@ -1188,7 +1208,10 @@ pub async fn run_supervisor(bind: SocketAddr) -> crate::error::Result<()> {
 /// The desktop binds port 0 itself so it can put the real port in the
 /// webview's URL before the server starts — asking the OS for a port, closing
 /// it and re-binding is the race `run_on`'s own doc comment warns about.
-pub async fn run_supervisor_on(listener: tokio::net::TcpListener) -> crate::error::Result<()> {
+pub async fn run_supervisor_on(
+    listener: tokio::net::TcpListener,
+    members: Option<MultiTenantMode>,
+) -> crate::error::Result<()> {
     // The desktop window's own host, bound by the app for its webview. Only a
     // listener off loopback would be the surface `allow_serve` forbids.
     let loopback = listener
@@ -1253,6 +1276,37 @@ pub async fn run_supervisor_on(listener: tokio::net::TcpListener) -> crate::erro
     }
     let cfg = crate::bots::BotsConfig::load(&workspace)?;
     let sup = crate::bots::supervisor::BotSupervisor::new(&workspace)?;
+    // dev-plan/76 phase 3b: a shared host. Every agent runs multiuser behind
+    // it, and the host itself admits only a verified member.
+    let member_gate = match &members {
+        Some(mt) => {
+            let verifier = crate::multi_tenant::IdentityVerifier::from_secret_and_pubkey(
+                &mt.hmac_secret,
+                std::env::var("THCLAWS_CLOUD_PUBKEY").ok().as_deref(),
+            )
+            .ok_or_else(|| {
+                crate::error::Error::Config(
+                    "THCLAWS_CLOUD_PUBKEY is set but not a valid 32-byte hex Ed25519 key".into(),
+                )
+            })?;
+            sup.set_members(crate::bots::supervisor::HostMembers {
+                hmac_secret: String::from_utf8_lossy(&mt.hmac_secret).into_owned(),
+                base: mt
+                    .workspaces_base
+                    .clone()
+                    .unwrap_or_else(|| workspace.join(".users")),
+                owner_user_id: mt.owner_user_id.clone(),
+                max_users: mt.max_users,
+                idle_timeout_secs: mt.idle_timeout.as_secs(),
+            });
+            eprintln!("\x1b[36m[bots] shared workspace — each agent runs multiuser\x1b[0m");
+            Some(HostGate {
+                verifier: Arc::new(verifier),
+                owner: mt.owner_user_id.clone(),
+            })
+        }
+        None => None,
+    };
     let _ = HOST_SUPERVISOR.set(sup.clone());
     spawn_host_heartbeat(sup.clone());
     let cap = crate::bots::supervisor::MAX_LIVE_BOTS;
@@ -1329,7 +1383,14 @@ pub async fn run_supervisor_on(listener: tokio::net::TcpListener) -> crate::erro
         );
     }
     publish_bound_addr(bound);
-    axum::serve(listener, loopback_guarded(supervisor_router(sup), &bound))
+    let app = match member_gate {
+        Some(gate) => supervisor_router(sup).layer(axum::middleware::from_fn_with_state(
+            Arc::new(gate),
+            host_member_gate,
+        )),
+        None => supervisor_router(sup),
+    };
+    axum::serve(listener, loopback_guarded(app, &bound))
         .await
         .map_err(|e| crate::error::Error::Tool(format!("serve: {e}")))?;
     Ok(())
@@ -1375,6 +1436,11 @@ fn supervisor_router(sup: Arc<crate::bots::supervisor::BotSupervisor>) -> Router
         // which the agent enforces against the caller's bearer.
         .route("/v1/{*rest}", any(supervisor_forward_api))
         .route("/agent/run", post(supervisor_forward_api))
+        // The agent guards this route with its own token, which only the host
+        // holds; `/v1` is different (the caller's bearer).
+        .route("/webhooks/{id}/run", post(supervisor_forward))
+        .route("/email/run", post(supervisor_forward))
+        .route("/room/run", post(supervisor_forward))
         .with_state(sup)
 }
 
@@ -1412,6 +1478,7 @@ async fn supervisor_ws(
     headers: axum::http::HeaderMap,
 ) -> Response {
     let origin = headers.get(axum::http::header::ORIGIN).cloned();
+    let identity = crate::bots::proxy::identity_of(&headers);
     // dev-plan/59 §6.3: the UI holds one socket per bot, so the slug travels
     // in the URL rather than in every frame. No `?bot=` is the plain
     // single-bot case and the pre-UI default.
@@ -1424,7 +1491,7 @@ async fn supervisor_ws(
     let counter = host_ws_connections();
     ws.on_upgrade(move |socket| async move {
         let _guard = WsGuard::new(counter);
-        crate::bots::proxy::relay(socket, bot, origin).await
+        crate::bots::proxy::relay(socket, bot, origin, identity).await
     })
 }
 
@@ -1789,14 +1856,15 @@ fn spawn_host_heartbeat(sup: Arc<crate::bots::supervisor::BotSupervisor>) {
         let mut last_busy = false;
         let mut last_agents: Option<serde_json::Value> = None;
         let mut last_sent: Option<std::time::Instant> = None;
+        // What the cloud last stored, `None` until the first ping lands. A
+        // schedule that fired or was removed must be cleared there, or the
+        // reaper keeps waking the paused pod for a time already past.
+        let mut last_sched: Option<Option<String>> = None;
         loop {
             tick.tick().await;
             let (busy, _) = agents_busy(&sup).await;
             let connected = host_ws_connections().load(Ordering::SeqCst) > 0;
-            let next_schedule_at = crate::schedule::ScheduleStore::load()
-                .ok()
-                .and_then(|st| st.next_fire_across_all(chrono::Utc::now()))
-                .map(|t| t.to_rfc3339());
+            let next_schedule_at = crate::schedule::next_fire_for_keepalive();
             let activity = connected || busy;
             // dev-plan/60 G9: the dashboard shows what a workspace holds, even
             // paused, from the list the host last sent. A changed list is sent
@@ -1811,7 +1879,9 @@ fn spawn_host_heartbeat(sup: Arc<crate::bots::supervisor::BotSupervisor>) {
                             .collect(),
                     )
                 });
-            let flipped = busy != last_busy || agents != last_agents;
+            let flipped = busy != last_busy
+                || agents != last_agents
+                || last_sched.as_ref() != Some(&next_schedule_at);
             let due = last_sent.map_or(true, |t| t.elapsed() >= Duration::from_secs(60));
             if !flipped && (!due || (!activity && next_schedule_at.is_none())) {
                 continue;
@@ -1834,6 +1904,7 @@ fn spawn_host_heartbeat(sup: Arc<crate::bots::supervisor::BotSupervisor>) {
                 Ok(r) if r.status().is_success() => {
                     last_busy = busy;
                     last_agents = agents;
+                    last_sched = Some(next_schedule_at);
                 }
                 Ok(r) => eprintln!("[bots] heartbeat {endpoint} returned HTTP {}", r.status()),
                 Err(e) => eprintln!("[bots] heartbeat {endpoint} failed: {e}"),
@@ -2224,6 +2295,60 @@ fn multiuser_request_authed(
     }
 }
 
+/// dev-plan/76 phase 3b: a shared host's own check, before anything reaches
+/// an agent. Every request needs a verified member (`/healthz` aside, for
+/// probes); changing the agents is the owner's; and the whole-workspace sync
+/// is refused, as a multiuser agent refuses it.
+struct HostGate {
+    verifier: Arc<crate::multi_tenant::IdentityVerifier>,
+    owner: Option<String>,
+}
+
+async fn host_member_gate(State(gate): State<Arc<HostGate>>, req: Request, next: Next) -> Response {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    match host_gate_decision(
+        req.method(),
+        req.uri().path(),
+        req.headers(),
+        &gate.verifier,
+        gate.owner.as_deref(),
+        now,
+    ) {
+        Ok(()) => next.run(req).await,
+        Err(code) => code.into_response(),
+    }
+}
+
+fn host_gate_decision(
+    method: &axum::http::Method,
+    path: &str,
+    headers: &axum::http::HeaderMap,
+    verifier: &crate::multi_tenant::IdentityVerifier,
+    owner: Option<&str>,
+    now_secs: u64,
+) -> std::result::Result<(), StatusCode> {
+    if path == "/healthz" {
+        return Ok(());
+    }
+    if !multiuser_request_authed(path, headers, verifier, now_secs) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    if path.starts_with("/workspace/sync") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let changes_agents = path.starts_with("/bots") && method != axum::http::Method::GET;
+    if changes_agents {
+        let caller = headers.get("x-thclaws-user").and_then(|v| v.to_str().ok());
+        if owner.is_none() || caller != owner {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    Ok(())
+}
+
 fn is_loopback(addr: &SocketAddr) -> bool {
     addr.ip().is_loopback()
 }
@@ -2323,6 +2448,7 @@ fn spawn_cloud_heartbeat(connections: Arc<AtomicUsize>) {
         // seconds of a turn starting instead of waiting up to a
         // minute for the next periodic ping.
         let transition = crate::agent_activity::busy_transition();
+        let mut last_sched: Option<Option<String>> = None;
         loop {
             tokio::select! {
                 _ = tick.tick() => {}
@@ -2336,10 +2462,7 @@ fn spawn_cloud_heartbeat(connections: Arc<AtomicUsize>) {
             // paused runner nothing is executing when the cron comes
             // due — `pause()` scales the Deployment to 0 — so without
             // this the job simply never fires.
-            let next_schedule_at = crate::schedule::ScheduleStore::load()
-                .ok()
-                .and_then(|st| st.next_fire_across_all(chrono::Utc::now()))
-                .map(|t| t.to_rfc3339());
+            let next_schedule_at = crate::schedule::next_fire_for_keepalive();
             // Idle with nothing scheduled: stay quiet and let the
             // reaper do its job. Idle WITH something scheduled: still
             // ping, but flagged `activity: false` so the API records
@@ -2347,7 +2470,9 @@ fn spawn_cloud_heartbeat(connections: Arc<AtomicUsize>) {
             // otherwise the pod would never be allowed to pause and
             // every scheduled workspace would run 24/7.
             let activity = connected || busy;
-            if !activity && next_schedule_at.is_none() {
+            // Idle with nothing scheduled stays quiet, except once after the
+            // last schedule went, so the cloud clears the time it stored.
+            if !activity && next_schedule_at.is_none() && last_sched == Some(None) {
                 continue;
             }
             // Body carries the current busy state so the cloud
@@ -2366,7 +2491,7 @@ fn spawn_cloud_heartbeat(connections: Arc<AtomicUsize>) {
                 .send()
                 .await
             {
-                Ok(r) if r.status().is_success() => {}
+                Ok(r) if r.status().is_success() => last_sched = Some(next_schedule_at),
                 Ok(r) => {
                     eprintln!("[serve] heartbeat {endpoint} returned HTTP {}", r.status());
                 }
@@ -2635,6 +2760,144 @@ async fn serve_egress() -> impl IntoResponse {
         "cloud_credential": crate::providers::thclaws_gateway::has_cloud_credential(),
         "switch_file": crate::profile::config_dir().map(|d| d.join("aiserver.json")),
     }))
+}
+
+/// dev-plan/78 C5: the cloud api has already decided this mail may reach the
+/// agent (allow-list, SPF/DKIM, rate, size). This files it, starts the run and
+/// answers at once; the mail only ever reaches the run fenced as data.
+async fn serve_email_run(
+    State(state): State<ServeState>,
+    axum::Json(mail): axum::Json<crate::email::MailIn>,
+) -> Response {
+    let refuse = |code: StatusCode, msg: String| {
+        (code, axum::Json(serde_json::json!({ "error": msg }))).into_response()
+    };
+    if state.multi_tenant.is_some() {
+        return refuse(
+            StatusCode::FORBIDDEN,
+            "mail to agents is not available in a shared workspace yet".into(),
+        );
+    }
+    let root = crate::webhook::agent_root();
+    if let Err(e) = crate::email::definition(&root) {
+        return refuse(StatusCode::UNPROCESSABLE_ENTITY, e.to_string());
+    }
+    let binary = match std::env::current_exe() {
+        Ok(b) => b,
+        Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let id = mail.mail_id.clone();
+    std::thread::spawn(move || match crate::email::run(&root, &mail, &binary) {
+        Ok(o) => eprintln!(
+            "[email] {} done exit={:?} → {}",
+            mail.mail_id,
+            o.exit_code,
+            o.result_path.display()
+        ),
+        Err(e) => eprintln!("[email] {} failed: {e}", mail.mail_id),
+    });
+    (
+        StatusCode::ACCEPTED,
+        axum::Json(serde_json::json!({ "accepted": true, "mail": id })),
+    )
+        .into_response()
+}
+
+/// dev-plan/78 phase 9: one turn for an open room. The api has already
+/// decided that this agent's owner asked; the reply goes back with the item's
+/// own token, which never reaches the model.
+async fn serve_room_run(
+    State(state): State<ServeState>,
+    axum::Json(work): axum::Json<crate::room::Work>,
+) -> Response {
+    if state.multi_tenant.is_some() {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(
+                serde_json::json!({ "error": "rooms are not available in a shared workspace yet" }),
+            ),
+        )
+            .into_response();
+    }
+    let root = crate::webhook::agent_root();
+    let binary = match std::env::current_exe() {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                axum::Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response()
+        }
+    };
+    let id = work.work_id.clone();
+    std::thread::spawn(move || match crate::room::run(&root, &work, &binary) {
+        Ok(()) => eprintln!("[room] {} answered", work.work_id),
+        Err(e) => eprintln!("[room] {} failed: {e}", work.work_id),
+    });
+    (
+        StatusCode::ACCEPTED,
+        axum::Json(serde_json::json!({ "accepted": true, "work": id })),
+    )
+        .into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct WebhookRunBody {
+    payload: String,
+    #[serde(default)]
+    received_at: Option<String>,
+}
+
+/// dev-plan/78 C1: the cloud api has already checked the caller's signature,
+/// replay and rate; this starts the agent's run and answers at once. The
+/// payload only ever reaches the run fenced as data (`webhook::build_prompt`).
+async fn serve_webhook_run(
+    State(state): State<ServeState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    axum::Json(body): axum::Json<WebhookRunBody>,
+) -> Response {
+    let refuse = |code: StatusCode, msg: String| {
+        (code, axum::Json(serde_json::json!({ "error": msg }))).into_response()
+    };
+    if state.multi_tenant.is_some() {
+        return refuse(
+            StatusCode::FORBIDDEN,
+            "webhooks are not available in a shared workspace yet".into(),
+        );
+    }
+    if body.payload.len() > crate::webhook::MAX_PAYLOAD_BYTES {
+        return refuse(StatusCode::PAYLOAD_TOO_LARGE, "payload too large".into());
+    }
+    let root = crate::webhook::agent_root();
+    let def = match crate::webhook::load(&root, &id) {
+        Ok(d) => d,
+        Err(e) => return refuse(StatusCode::NOT_FOUND, e.to_string()),
+    };
+    let binary = match std::env::current_exe() {
+        Ok(b) => b,
+        Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let received_at = body
+        .received_at
+        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+    let hook = def.id.clone();
+    std::thread::spawn(move || {
+        match crate::webhook::run(&root, &def, &body.payload, &received_at, &binary) {
+            Ok(o) => eprintln!(
+                "[webhook] {} done exit={:?} → {}",
+                def.id,
+                o.exit_code,
+                o.result_path.display()
+            ),
+            Err(e) => eprintln!("[webhook] {} failed: {e}", def.id),
+        }
+    });
+    (
+        StatusCode::ACCEPTED,
+        axum::Json(serde_json::json!({ "accepted": true, "webhook": hook })),
+    )
+        .into_response()
 }
 
 async fn serve_health() -> impl IntoResponse {
@@ -3172,6 +3435,13 @@ async fn handle_socket(
     // dev-plan/42: capture the resolved (per-user) session roots for the
     // initial-state snapshot closure below.
     let initial_session_roots = shared.session_roots.clone();
+    // Multiuser: this member's own approver, so their answers resolve only
+    // their own requests (dev-plan/76 phase 3).
+    let approver = shared
+        .member_approval
+        .as_ref()
+        .map(|m| m.approver.clone())
+        .unwrap_or_else(|| state.approver.clone());
     let ctx = IpcContext {
         // One id per socket: this connection is one viewer of the live
         // browser view, and closing the socket releases exactly it.
@@ -3183,7 +3453,7 @@ async fn handle_socket(
         // (events subscription, workflow_approver lookup) use the
         // same resolved handle so per-user isolation holds end-to-end.
         shared: shared.clone(),
-        approver: state.approver.clone(),
+        approver: approver.clone(),
         pending_asks: state.pending_asks.clone(),
         dispatch,
         on_quit: Arc::new(|| {
@@ -3295,7 +3565,27 @@ async fn handle_socket(
     // user refreshes mid-turn — would never see the modal and the turn would
     // stay hung. Replaying the unresolved set lets the reconnected tab
     // approve and unblock it.
-    for req in state.approver.unresolved_requests() {
+    // A member's approval requests reach only that member's tabs. Subscribe
+    // before the replay below so a request raised in between is not lost
+    // (the modal de-duplicates by id).
+    let member_forwarder = shared.member_approval.as_ref().map(|m| {
+        let mut rx = m.frames.subscribe();
+        let tx = out_tx.clone();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(frame) => {
+                        if tx.send(frame).is_err() {
+                            return;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => return,
+                }
+            }
+        })
+    });
+    for req in approver.unresolved_requests() {
         let payload = req.frame(false);
         let _ = out_tx.send(payload.to_string());
     }
@@ -3408,6 +3698,9 @@ async fn handle_socket(
     }
     event_forwarder.abort();
     ask_forwarder.abort();
+    if let Some(f) = member_forwarder {
+        f.abort();
+    }
     writer.abort();
     // A browser that closed its tab never sent `browser_screencast_stop`, and
     // the live view is ref-counted now — an un-released viewer would keep
@@ -3539,7 +3832,7 @@ fn build_kms_initial_payload(config: &AppConfig) -> Vec<serde_json::Value> {
     let active: std::collections::HashSet<&str> =
         config.kms_active.iter().map(String::as_str).collect();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut all: Vec<(String, &'static str, bool)> = Vec::new();
+    let mut all: Vec<(String, &'static str, bool, Option<u32>)> = Vec::new();
     for kref in crate::kms::list_all() {
         if !seen.insert(kref.name.clone()) {
             // Already saw this name in a higher-priority scope.
@@ -3547,12 +3840,19 @@ fn build_kms_initial_payload(config: &AppConfig) -> Vec<serde_json::Value> {
         }
         let scope = kref.scope.as_str();
         let active_flag = active.contains(kref.name.as_str());
-        all.push((kref.name, scope, active_flag));
+        let days = crate::kms_retention::effective_days(&kref);
+        all.push((kref.name, scope, active_flag, days));
     }
     all.sort_by(|a, b| a.0.cmp(&b.0));
     all.into_iter()
-        .map(|(name, scope, active)| {
-            serde_json::json!({ "name": name, "scope": scope, "active": active })
+        .map(|(name, scope, active, days)| {
+            serde_json::json!({
+                "name": name,
+                "scope": scope,
+                "active": active,
+                "memory": crate::kms::is_memory_kms(&name),
+                "retention_days": days,
+            })
         })
         .collect()
 }
@@ -4116,6 +4416,57 @@ mod tests {
         headers.insert("x-thclaws-user-ts", ts.to_string().parse().unwrap());
         headers.insert("x-thclaws-user-proof", proof.parse().unwrap());
         headers
+    }
+
+    /// dev-plan/76 phase 3b: a shared host admits only a verified member,
+    /// keeps agent changes to the owner, and never serves the whole-workspace
+    /// sync.
+    #[test]
+    fn a_shared_host_admits_members_and_keeps_agents_to_the_owner() {
+        use axum::http::Method;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let v = crate::multi_tenant::IdentityVerifier::Hmac {
+            secret: TEST_SECRET.to_vec(),
+        };
+        let owner = Some("owner");
+        let gate =
+            |m: Method, path: &str, h: &HeaderMap| host_gate_decision(&m, path, h, &v, owner, now);
+        let nobody = HeaderMap::new();
+        let member = headers_for("bob");
+        let boss = headers_for("owner");
+
+        assert_eq!(gate(Method::GET, "/healthz", &nobody), Ok(()));
+        assert_eq!(
+            gate(Method::GET, "/", &nobody),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        assert_eq!(
+            gate(Method::GET, "/ws", &nobody),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        assert_eq!(gate(Method::GET, "/ws", &member), Ok(()));
+        assert_eq!(gate(Method::GET, "/bots", &member), Ok(()));
+        assert_eq!(
+            gate(Method::POST, "/bots", &member),
+            Err(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(
+            gate(Method::DELETE, "/bots/main", &member),
+            Err(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(gate(Method::POST, "/bots", &boss), Ok(()));
+        assert_eq!(
+            gate(Method::GET, "/workspace/sync/pull", &boss),
+            Err(StatusCode::FORBIDDEN)
+        );
+        // No owner configured: nobody changes the agents.
+        assert_eq!(
+            host_gate_decision(&Method::POST, "/bots", &boss, &v, None, now),
+            Err(StatusCode::FORBIDDEN)
+        );
     }
 
     // dev-plan/42: the global multiuser auth gate.

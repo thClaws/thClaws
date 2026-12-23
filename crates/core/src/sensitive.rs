@@ -57,6 +57,17 @@ impl PiiType {
             PiiType::Custom => "CUST",
         }
     }
+
+    /// What [`redact`] leaves in place of a value: a type, never a number.
+    fn label(self) -> &'static str {
+        match self {
+            PiiType::ThaiId => "[เลขบัตรประชาชน]",
+            PiiType::Phone => "[เบอร์โทร]",
+            PiiType::Plate => "[ทะเบียนรถ]",
+            PiiType::Name => "[ชื่อ]",
+            PiiType::Custom => "[ข้อมูลส่วนตัว]",
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -335,6 +346,21 @@ pub fn detect(text: &str, custom: &[String]) -> Vec<Span> {
         None => detect_inner(text, text, None, custom),
         Some(n) => detect_inner(&n.text, text, Some(&n.map), custom),
     }
+}
+
+/// dev-plan/77: one-way redaction for text kept at rest (memory). Unlike
+/// the masker's `[ID_1]` there is no map back; memory has no reason to
+/// keep the plaintext.
+pub fn redact(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for s in detect(text, &[]) {
+        out.push_str(&text[at..s.start]);
+        out.push_str(s.kind.label());
+        at = s.end;
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
 /// `scan` is what the patterns run against (ASCII-digit form); `orig` is what
@@ -869,6 +895,13 @@ impl Masker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redact_leaves_types_and_no_values() {
+        let out = redact("ลูกค้าเลขบัตร 1-1017-00230-07-4 โทร 081-234-5678 ครับ");
+        assert_eq!(out, "ลูกค้าเลขบัตร [เลขบัตรประชาชน] โทร [เบอร์โทร] ครับ");
+        assert_eq!(redact("ไม่มีข้อมูลส่วนตัว"), "ไม่มีข้อมูลส่วนตัว");
+    }
 
     #[test]
     fn id_checksum() {

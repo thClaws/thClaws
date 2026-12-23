@@ -292,6 +292,13 @@ pub struct TeamConfig {
     pub lead_agent_id: String,
     #[serde(default)]
     pub members: Vec<TeamMember>,
+    /// dev-plan/78 C4. `None` is a team created before modes existed, which
+    /// keeps `mesh`; TeamCreate writes `hub` unless asked otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<TeamMode>,
+    /// How deep a teammate may nest its own subtasks in `hub` (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<u32>,
     // Legacy compat: old format used `agents` instead of `members`.
     #[serde(default, skip_serializing)]
     pub agents: Vec<LegacyAgentDef>,
@@ -322,6 +329,65 @@ pub struct TeamMember {
     #[serde(default)]
     pub isolation: Option<String>,
 }
+
+/// dev-plan/78 C4: how teammates hand work on.
+/// `hub`: teammates report only to the lead, take no work from each other,
+/// and a task unblocks its dependents only once the lead accepts it.
+/// `mesh`: teammates message and assign each other freely (the old way).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TeamMode {
+    Hub,
+    #[default]
+    Mesh,
+}
+
+pub const DEFAULT_MAX_DEPTH: u32 = 1;
+
+/// The mode and depth limit of the team at `team_dir`. A missing or
+/// unreadable config reads as `mesh`, today's behaviour.
+pub fn team_rules(team_dir: &Path) -> (TeamMode, u32) {
+    TeamConfig::load(&team_dir.join("config.json"))
+        .map(|c| (c.mode(), c.max_depth()))
+        .unwrap_or((TeamMode::Mesh, DEFAULT_MAX_DEPTH))
+}
+
+/// Prompt text for the team's mode, appended after the lead or teammate
+/// rules. Empty for `mesh`, whose rules are the prompts as they were.
+pub fn mode_prompt(team_dir: &Path, is_lead: bool) -> String {
+    let (mode, max_depth) = team_rules(team_dir);
+    if mode == TeamMode::Mesh {
+        return String::new();
+    }
+    if is_lead {
+        format!(
+            "\n\n## Hub mode\n\
+             This team works hub-and-spoke. Teammates report only to you and cannot message \
+             or assign each other; you decide who does what.\n\
+             - Put the full context in every task description: inputs, where files are, what \
+             done looks like. A teammate cannot ask another teammate.\n\
+             - When a teammate completes a task, check the output and call TeamTaskReview: \
+             `accept` lets the tasks that depend on it start; `return` (with a note) sends it \
+             back. Dependents wait until you accept.\n\
+             - Prefer fewer, larger tasks over long chains of small ones. Teammates may split \
+             their own task at most {max_depth} level(s) deep.\n"
+        )
+    } else {
+        format!(
+            "\n\n## Hub mode (overrides the messaging rules above)\n\
+             This team works hub-and-spoke. Send messages only to `lead`; messages and task \
+             assignments to other teammates are refused. If another teammate needs your \
+             output or you need theirs, tell the lead and it routes the work.\n\
+             - You may create subtasks only for yourself, under the task you are on, at most \
+             {max_depth} level(s) deep.\n\
+             - A task you complete is reviewed by the lead. It may come back with a note; \
+             fix what the note says and complete it again.\n"
+        )
+    }
+}
+
+pub const HUB_REFUSAL: &str =
+    "this team works hub-and-spoke: teammates do not hand work to each other. Send it to lead (SendMessage to: \"lead\") with the full context, and the lead decides who does it.";
 
 /// Old format for backward compat.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -369,6 +435,14 @@ impl TeamConfig {
         }
         let contents = serde_json::to_string_pretty(self)?;
         with_file_lock(path, || std::fs::write(path, &contents).map_err(Into::into))
+    }
+
+    pub fn mode(&self) -> TeamMode {
+        self.mode.unwrap_or_default()
+    }
+
+    pub fn max_depth(&self) -> u32 {
+        self.max_depth.unwrap_or(DEFAULT_MAX_DEPTH)
     }
 
     pub fn find_member(&self, name: &str) -> Option<&TeamMember> {
@@ -538,6 +612,29 @@ pub struct TeamTask {
     pub created_at: u64,
     #[serde(default)]
     pub updated_at: u64,
+    /// dev-plan/78 C4: the lead accepted the output (`hub` only).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accepted: bool,
+    /// The task this one was split from, when a teammate created it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// 0 for the lead's tasks, parent + 1 for a teammate's subtask.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub depth: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+impl TeamTask {
+    /// Whether this task lets its dependents start. In `hub` a lead's task
+    /// (depth 0) also needs the lead's acceptance; a teammate's own subtask
+    /// counts once it is completed.
+    pub fn unblocks(&self, mode: TeamMode) -> bool {
+        self.status == TaskStatus::Completed
+            && (mode == TeamMode::Mesh || self.depth > 0 || self.accepted)
+    }
 }
 
 pub struct TaskQueue {
@@ -578,6 +675,18 @@ impl TaskQueue {
         blocked_by: &[String],
         owner: Option<&str>,
     ) -> Result<TeamTask> {
+        self.create_with(subject, description, blocked_by, owner, None, 0)
+    }
+
+    pub fn create_with(
+        &self,
+        subject: &str,
+        description: &str,
+        blocked_by: &[String],
+        owner: Option<&str>,
+        parent: Option<&str>,
+        depth: u32,
+    ) -> Result<TeamTask> {
         let id = self.next_id()?;
         let now = now_secs();
         let task = TeamTask {
@@ -590,6 +699,9 @@ impl TaskQueue {
             blocked_by: blocked_by.to_vec(),
             created_at: now,
             updated_at: now,
+            accepted: false,
+            parent: parent.map(String::from),
+            depth,
         };
         let path = self.task_path(&id);
         let contents = serde_json::to_string_pretty(&task)?;
@@ -625,7 +737,12 @@ impl TaskQueue {
             .filter(|t| t.owner.as_deref() == Some(agent_id))
             .map(|t| t.id.clone())
             .collect();
-        if !busy_tasks.is_empty() {
+        // A subtask of the task you are on is part of that work, not a second job.
+        let sub_of_mine = self
+            .get(task_id)?
+            .and_then(|t| t.parent)
+            .is_some_and(|p| busy_tasks.contains(&p));
+        if !busy_tasks.is_empty() && !sub_of_mine {
             return Err(Error::Tool(format!(
                 "agent '{}' is busy with task(s): {}. Complete them first.",
                 agent_id,
@@ -642,12 +759,17 @@ impl TaskQueue {
         let prelim = self
             .get(task_id)?
             .ok_or_else(|| Error::Tool(format!("task {task_id} not found")))?;
+        let (mode, _) = self.rules();
         for dep_id in &prelim.blocked_by {
             if let Some(dep) = self.get(dep_id)? {
-                if dep.status != TaskStatus::Completed {
+                if !dep.unblocks(mode) {
+                    let why = if dep.status == TaskStatus::Completed {
+                        "completed, waiting for the lead to accept it".to_string()
+                    } else {
+                        format!("status: {:?}", dep.status)
+                    };
                     return Err(Error::Tool(format!(
-                        "task {} blocked by task {} (status: {:?})",
-                        task_id, dep_id, dep.status
+                        "task {task_id} blocked by task {dep_id} ({why})"
                     )));
                 }
             }
@@ -700,6 +822,39 @@ impl TaskQueue {
                 )));
             }
             task.status = TaskStatus::Completed;
+            task.updated_at = now_secs();
+            atomic_write(&path, &serde_json::to_string_pretty(&task)?)?;
+            Ok(task)
+        })
+    }
+
+    fn rules(&self) -> (TeamMode, u32) {
+        self.tasks_dir
+            .parent()
+            .map(team_rules)
+            .unwrap_or((TeamMode::Mesh, DEFAULT_MAX_DEPTH))
+    }
+
+    /// dev-plan/78 C4: the lead's verdict on a completed task. Accept lets its
+    /// dependents start; return sends it back to the same owner as pending.
+    pub fn review(&self, task_id: &str, accept: bool) -> Result<TeamTask> {
+        let path = self.task_path(task_id);
+        with_file_lock(&path, || {
+            let contents = std::fs::read_to_string(&path)
+                .map_err(|_| Error::Tool(format!("task {task_id} not found")))?;
+            let mut task: TeamTask = serde_json::from_str(&contents)?;
+            if task.status != TaskStatus::Completed {
+                return Err(Error::Tool(format!(
+                    "task {task_id} is {:?}; only a completed task can be reviewed",
+                    task.status
+                )));
+            }
+            if accept {
+                task.accepted = true;
+            } else {
+                task.accepted = false;
+                task.status = TaskStatus::Pending;
+            }
             task.updated_at = now_secs();
             atomic_write(&path, &serde_json::to_string_pretty(&task)?)?;
             Ok(task)
@@ -1216,6 +1371,13 @@ impl Tool for SendMessageTool {
             )));
         }
 
+        if self.my_name != "lead"
+            && to != "lead"
+            && team_rules(&self.mailbox.team_dir).0 == TeamMode::Hub
+        {
+            return Err(Error::Tool(format!("cannot message '{to}': {HUB_REFUSAL}")));
+        }
+
         // Reject sending to agents that can't receive: stopped, never
         // booted ("spawning" with no heartbeat yet), or crashed (stale
         // heartbeat). Without this a message to a dead teammate "succeeds"
@@ -1405,6 +1567,16 @@ impl Tool for TeamCreateTool {
             "properties": {
                 "name": {"type": "string", "description": "Team name"},
                 "description": {"type": "string", "description": "What this team does"},
+                "mode": {
+                    "type": "string",
+                    "enum": ["hub", "mesh"],
+                    "description": "\"hub\" (default): teammates report only to the lead and never hand work to each other; a task unblocks its dependents only after the lead accepts it with TeamTaskReview. \"mesh\": teammates message and assign each other directly."
+                },
+                "max_depth": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Hub only: how many levels of subtasks a teammate may create under its own task (default 1; 0 = none)."
+                },
                 "agents": {
                     "type": "array",
                     "items": {
@@ -1493,12 +1665,22 @@ impl Tool for TeamCreateTool {
             });
         }
 
+        let mode = match input.get("mode").and_then(Value::as_str) {
+            Some("mesh") => TeamMode::Mesh,
+            _ => TeamMode::Hub,
+        };
+        let max_depth = input
+            .get("max_depth")
+            .and_then(Value::as_u64)
+            .map(|d| d.min(8) as u32);
         let config = TeamConfig {
             name: name.to_string(),
             description: description.map(String::from),
             created_at: now_secs(),
             lead_agent_id: "lead".into(),
             members: members.clone(),
+            mode: Some(mode),
+            max_depth,
             agents: vec![],
         };
         config.save(&self.mailbox.team_dir.join("config.json"))?;
@@ -1525,6 +1707,15 @@ impl Tool for TeamCreateTool {
                  automatically — do NOT run `git worktree add` yourself.\n",
                 iso_names.join(", "),
             ));
+        }
+        if mode == TeamMode::Hub {
+            msg.push_str(
+                "Mode: hub. Teammates report only to you and cannot hand work to each other. \
+                 When a teammate completes a task, review it with TeamTaskReview: `accept` lets \
+                 the tasks that depend on it start, `return` sends it back with your note. \
+                 Every task description must carry the full context the teammate needs, not \
+                 a one-line ticket.\n",
+            );
         }
         msg.push_str(
             "\nIMPORTANT: You are now the team LEAD. Your role is to COORDINATE, not implement.\n\
@@ -1561,7 +1752,10 @@ impl SpawnTeammateTool {
     /// Last ~15 lines of a teammate's output.log, for surfacing a startup
     /// failure (bad cwd, 401, binary abort) back to the lead.
     fn output_tail(&self, name: &str) -> String {
-        let log = std::fs::read_to_string(self.mailbox.output_log_path(name)).unwrap_or_default();
+        let log = String::from_utf8_lossy(
+            &std::fs::read(self.mailbox.output_log_path(name)).unwrap_or_default(),
+        )
+        .into_owned();
         let lines: Vec<&str> = log.lines().collect();
         let start = lines.len().saturating_sub(15);
         lines[start..].join("\n")
@@ -1949,6 +2143,15 @@ impl Tool for SpawnTeammateTool {
 
         // Spawn via tmux or background.
         let mut bg_child: Option<std::process::Child> = None;
+        // A fresh log per spawn. The teammate appends to it itself; nothing
+        // else may hold a write offset into it (see the background branch).
+        {
+            let log_path = self.mailbox.output_log_path(name);
+            if let Some(parent) = log_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::File::create(&log_path);
+        }
         let spawn_desc = if has_tmux() {
             eprintln!("\x1b[33m[team] spawn cmd (tmux): {}\x1b[0m", agent_cmd);
             if is_inside_tmux() {
@@ -1998,17 +2201,18 @@ impl Tool for SpawnTeammateTool {
                 format!("in tmux session '{session}'")
             }
         } else {
-            // No tmux — redirect stdout/stderr to the output log so the GUI
-            // Team tab can read it.
+            // No tmux. The teammate writes its own output into the log
+            // (repl.rs `team_print!`), so its stdout goes nowhere: pointing it
+            // at the log as well wrote every line twice through two offsets,
+            // each overwriting the other, and a Thai character cut in half
+            // made the Team tab read the whole log as empty. Stderr (a startup
+            // failure before the teammate opens its log) is appended.
             let log_path = self.mailbox.output_log_path(name);
-            if let Some(parent) = log_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let log_file = std::fs::File::create(&log_path)
-                .map_err(|e| Error::Tool(format!("create log: {e}")))?;
-            let log_err = log_file
-                .try_clone()
-                .map_err(|e| Error::Tool(format!("clone log: {e}")))?;
+            let log_err = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+                .map_err(|e| Error::Tool(format!("open log: {e}")))?;
             // Spawn the binary DIRECTLY — no shell. A shell string would
             // have to be quoted, and no quoting works on both /bin/sh and
             // cmd.exe: POSIX `'…'` is literal text to cmd.exe, and the
@@ -2033,7 +2237,7 @@ impl Tool for SpawnTeammateTool {
             }
             let child = cmd
                 .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::from(log_file))
+                .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::from(log_err))
                 .spawn()
                 .map_err(|e| Error::Tool(format!("spawn: {e}")))?;
@@ -2093,6 +2297,7 @@ impl Tool for SpawnTeammateTool {
 
 pub struct TeamTaskCreateTool {
     mailbox: Arc<Mailbox>,
+    my_name: String,
 }
 
 #[async_trait]
@@ -2159,7 +2364,39 @@ impl Tool for TeamTaskCreateTool {
         }
 
         let tq = self.mailbox.task_queue();
-        let task = tq.create(subject, description, &blocked_by, owner)?;
+        let (mode, max_depth) = team_rules(&self.mailbox.team_dir);
+        let task = if mode == TeamMode::Hub && self.my_name != "lead" {
+            // A teammate may only split its own work: the subtask is its own,
+            // under the task it is on, no deeper than the team allows.
+            if owner.is_some_and(|o| o != self.my_name) {
+                return Err(Error::Tool(format!(
+                    "cannot create a task for '{}': {HUB_REFUSAL}",
+                    owner.unwrap_or_default()
+                )));
+            }
+            let current = tq
+                .list(Some(TaskStatus::InProgress))?
+                .into_iter()
+                .find(|t| t.owner.as_deref() == Some(self.my_name.as_str()));
+            let depth = current.as_ref().map_or(1, |t| t.depth + 1);
+            if depth > max_depth {
+                return Err(Error::Tool(format!(
+                    "subtask depth {depth} is over this team's limit of {max_depth}. Do the work \
+                     yourself, or report to lead that it needs splitting."
+                )));
+            }
+            tq.create_with(
+                subject,
+                description,
+                &blocked_by,
+                Some(&self.my_name),
+                current.as_ref().map(|t| t.id.as_str()),
+                depth,
+            )?
+        } else {
+            tq.create(subject, description, &blocked_by, owner)?
+        };
+        let owner = task.owner.as_deref();
         let owner_note = owner
             .map(|n| format!(" (reserved for {n})"))
             .unwrap_or_default();
@@ -2207,13 +2444,24 @@ impl Tool for TeamTaskListTool {
         if tasks.is_empty() {
             return Ok("No tasks.".into());
         }
+        let hub = team_rules(&self.mailbox.team_dir).0 == TeamMode::Hub;
         let lines: Vec<String> = tasks
             .iter()
             .map(|t| {
                 let owner = t.owner.as_deref().unwrap_or("-");
+                let review = match (hub, t.status, t.depth, t.accepted) {
+                    (true, TaskStatus::Completed, 0, true) => " ✓ accepted",
+                    (true, TaskStatus::Completed, 0, false) => " — awaiting lead review",
+                    _ => "",
+                };
+                let parent = t
+                    .parent
+                    .as_deref()
+                    .map(|p| format!(", subtask of {p}"))
+                    .unwrap_or_default();
                 format!(
-                    "[{}] {:?} — {} (owner: {})",
-                    t.id, t.status, t.subject, owner
+                    "[{}] {:?}{review} — {} (owner: {owner}{parent})",
+                    t.id, t.status, t.subject
                 )
             })
             .collect();
@@ -2295,7 +2543,93 @@ impl Tool for TeamTaskCompleteTool {
         let notification = TeamMessage::new(&self.my_name, &idle_msg);
         self.mailbox.write_to_mailbox("lead", notification)?;
 
+        if task.depth == 0 && team_rules(&self.mailbox.team_dir).0 == TeamMode::Hub {
+            return Ok(format!(
+                "Task #{} completed. The lead reviews it; tasks that depend on it start \
+                 once it is accepted.",
+                task.id
+            ));
+        }
         Ok(format!("Task #{} completed.", task.id))
+    }
+}
+
+// ── TeamTaskReview (lead-only) ──────────────────────────────────────
+
+pub struct TeamTaskReviewTool {
+    mailbox: Arc<Mailbox>,
+}
+
+#[async_trait]
+impl Tool for TeamTaskReviewTool {
+    fn name(&self) -> &'static str {
+        "TeamTaskReview"
+    }
+    fn description(&self) -> &'static str {
+        "Lead only. Review a completed task. `accept` marks its output correct, which \
+         lets tasks that depend on it start (in a hub team they wait for this). \
+         `return` sends it back to the same teammate as pending, with your note \
+         saying what to fix."
+    }
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string"},
+                "verdict": {"type": "string", "enum": ["accept", "return"]},
+                "note": {"type": "string", "description": "What is wrong and what to change (required for return)"}
+            },
+            "required": ["task_id", "verdict"]
+        })
+    }
+    async fn call(&self, input: Value) -> Result<String> {
+        let task_id = crate::tools::req_str(&input, "task_id")?;
+        let accept = match crate::tools::req_str(&input, "verdict")? {
+            "accept" => true,
+            "return" => false,
+            v => {
+                return Err(Error::Tool(format!(
+                    "verdict must be accept or return, not '{v}'"
+                )))
+            }
+        };
+        let note = input
+            .get("note")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if !accept && note.is_none() {
+            return Err(Error::Tool(
+                "a returned task needs a note saying what to fix".into(),
+            ));
+        }
+        let task = self.mailbox.task_queue().review(task_id, accept)?;
+        if let Some(owner) = task.owner.as_deref() {
+            let text = if accept {
+                format!(
+                    "Task #{} accepted.{}",
+                    task.id,
+                    note.map(|n| format!(" {n}")).unwrap_or_default()
+                )
+            } else {
+                format!(
+                    "Task #{} returned by lead: {}. It is pending again and reserved for you.",
+                    task.id,
+                    note.unwrap_or_default()
+                )
+            };
+            self.mailbox
+                .write_to_mailbox(owner, TeamMessage::new("lead", &text))?;
+        }
+        Ok(if accept {
+            format!("Task #{} accepted; its dependents can start.", task.id)
+        } else {
+            format!(
+                "Task #{} returned to {}.",
+                task.id,
+                task.owner.as_deref().unwrap_or("the queue")
+            )
+        })
     }
 }
 
@@ -2600,6 +2934,7 @@ pub fn register_team_tools(registry: &mut ToolRegistry, my_name: &str) -> Arc<Ma
     }));
     registry.register(Arc::new(TeamTaskCreateTool {
         mailbox: mailbox.clone(),
+        my_name: name.clone(),
     }));
     registry.register(Arc::new(TeamTaskListTool {
         mailbox: mailbox.clone(),
@@ -2615,6 +2950,9 @@ pub fn register_team_tools(registry: &mut ToolRegistry, my_name: &str) -> Arc<Ma
     // TeamMerge is lead-only: teammates should never merge each other's branches.
     if name == "lead" {
         registry.register(Arc::new(TeamMergeTool {
+            mailbox: mailbox.clone(),
+        }));
+        registry.register(Arc::new(TeamTaskReviewTool {
             mailbox: mailbox.clone(),
         }));
     }
@@ -3117,5 +3455,221 @@ mod tests {
         .unwrap();
         // Returns (blocked, since the self-dep isn't Completed) — must not hang.
         let _ = tq.claim(&t.id, "worker");
+    }
+
+    // ── dev-plan/78 C4: hub mode ────────────────────────────────────
+
+    fn hub_team(dir: &Path, mode: Option<TeamMode>) -> Arc<Mailbox> {
+        let mb = Arc::new(Mailbox::new(dir.to_path_buf()));
+        let member = |n: &str| TeamMember {
+            name: n.into(),
+            prompt: String::new(),
+            role: String::new(),
+            color: None,
+            cwd: None,
+            is_active: false,
+            tmux_pane_id: None,
+            isolation: None,
+        };
+        TeamConfig {
+            name: "t".into(),
+            description: None,
+            created_at: 0,
+            lead_agent_id: "lead".into(),
+            members: vec![member("alice"), member("bob")],
+            mode,
+            max_depth: None,
+            agents: vec![],
+        }
+        .save(&dir.join("config.json"))
+        .unwrap();
+        for n in ["lead", "alice", "bob"] {
+            mb.init_agent(n).unwrap();
+            mb.write_status(n, "idle", None).unwrap();
+        }
+        mb
+    }
+
+    fn rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    fn send(mb: &Arc<Mailbox>, from: &str, to: &str) -> Result<String> {
+        let tool = SendMessageTool {
+            mailbox: mb.clone(),
+            my_name: from.into(),
+        };
+        rt().block_on(tool.call(json!({"to": to, "text": "hi"})))
+    }
+
+    #[test]
+    fn hub_refuses_a_teammate_messaging_a_teammate() {
+        let dir = tempdir().unwrap();
+        let mb = hub_team(dir.path(), Some(TeamMode::Hub));
+        let err = send(&mb, "alice", "bob").unwrap_err().to_string();
+        assert!(err.contains("Send it to lead"), "{err}");
+        assert!(
+            send(&mb, "alice", "*").is_err(),
+            "a broadcast reaches peers too"
+        );
+        assert!(send(&mb, "alice", "lead").is_ok());
+        assert!(send(&mb, "lead", "bob").is_ok(), "the lead assigns anyone");
+    }
+
+    #[test]
+    fn a_team_without_a_mode_keeps_mesh() {
+        let dir = tempdir().unwrap();
+        let mb = hub_team(dir.path(), None);
+        assert_eq!(team_rules(dir.path()).0, TeamMode::Mesh);
+        assert!(send(&mb, "alice", "bob").is_ok());
+        let raw = std::fs::read_to_string(dir.path().join("config.json")).unwrap();
+        assert!(
+            !raw.contains("\"mode\""),
+            "an old config is not rewritten with a mode"
+        );
+    }
+
+    #[test]
+    fn team_create_defaults_to_hub_and_takes_mesh() {
+        for (input, want) in [
+            (json!({}), TeamMode::Hub),
+            (json!({"mode": "mesh"}), TeamMode::Mesh),
+        ] {
+            let dir = tempdir().unwrap();
+            let tool = TeamCreateTool {
+                mailbox: Arc::new(Mailbox::new(dir.path().to_path_buf())),
+            };
+            let mut input = input;
+            input["name"] = json!("t");
+            input["agents"] = json!([{"name": "alice"}]);
+            rt().block_on(tool.call(input)).unwrap();
+            assert_eq!(team_rules(dir.path()).0, want);
+        }
+    }
+
+    #[test]
+    fn hub_dependents_wait_for_the_leads_acceptance() {
+        let dir = tempdir().unwrap();
+        let mb = hub_team(dir.path(), Some(TeamMode::Hub));
+        let tq = mb.task_queue();
+        let a = tq.create("spec", "write it", &[], Some("alice")).unwrap();
+        let b = tq
+            .create("build", "from spec", &[a.id.clone()], Some("bob"))
+            .unwrap();
+        tq.claim(&a.id, "alice").unwrap();
+        tq.complete(&a.id, "alice").unwrap();
+        let err = tq.claim(&b.id, "bob").unwrap_err().to_string();
+        assert!(err.contains("waiting for the lead to accept"), "{err}");
+
+        let review = TeamTaskReviewTool {
+            mailbox: mb.clone(),
+        };
+        rt().block_on(review.call(json!({"task_id": a.id, "verdict": "accept"})))
+            .unwrap();
+        assert!(tq.claim(&b.id, "bob").is_ok());
+        let note = mb.read_unread("alice").unwrap();
+        assert!(note.iter().any(|m| m.content().contains("accepted")));
+    }
+
+    #[test]
+    fn mesh_dependents_start_on_completion() {
+        let dir = tempdir().unwrap();
+        let mb = hub_team(dir.path(), Some(TeamMode::Mesh));
+        let tq = mb.task_queue();
+        let a = tq.create("spec", "", &[], None).unwrap();
+        let b = tq.create("build", "", &[a.id.clone()], None).unwrap();
+        tq.claim(&a.id, "alice").unwrap();
+        tq.complete(&a.id, "alice").unwrap();
+        assert!(tq.claim(&b.id, "bob").is_ok());
+    }
+
+    #[test]
+    fn a_returned_task_goes_back_to_its_owner_with_the_note() {
+        let dir = tempdir().unwrap();
+        let mb = hub_team(dir.path(), Some(TeamMode::Hub));
+        let tq = mb.task_queue();
+        let a = tq.create("spec", "", &[], Some("alice")).unwrap();
+        let review = TeamTaskReviewTool {
+            mailbox: mb.clone(),
+        };
+        assert!(
+            rt().block_on(review.call(json!({"task_id": a.id, "verdict": "accept"})))
+                .is_err(),
+            "a pending task cannot be reviewed"
+        );
+        tq.claim(&a.id, "alice").unwrap();
+        tq.complete(&a.id, "alice").unwrap();
+        assert!(
+            rt().block_on(review.call(json!({"task_id": a.id, "verdict": "return"})))
+                .is_err(),
+            "a return needs a note"
+        );
+        rt().block_on(
+            review
+                .call(json!({"task_id": a.id, "verdict": "return", "note": "add the error codes"})),
+        )
+        .unwrap();
+        let back = tq.get(&a.id).unwrap().unwrap();
+        assert_eq!(back.status, TaskStatus::Pending);
+        assert_eq!(back.owner.as_deref(), Some("alice"));
+        assert!(tq.claim(&a.id, "bob").is_err(), "still reserved for alice");
+        let note = mb.read_unread("alice").unwrap();
+        assert!(note
+            .iter()
+            .any(|m| m.content().contains("add the error codes")));
+    }
+
+    #[test]
+    fn hub_teammates_split_only_their_own_work_within_the_depth_limit() {
+        let dir = tempdir().unwrap();
+        let mb = hub_team(dir.path(), Some(TeamMode::Hub));
+        let tq = mb.task_queue();
+        let create = |who: &str, input: Value| {
+            let tool = TeamTaskCreateTool {
+                mailbox: mb.clone(),
+                my_name: who.into(),
+            };
+            rt().block_on(tool.call(input))
+        };
+        let top = tq.create("spec", "", &[], Some("alice")).unwrap();
+        tq.claim(&top.id, "alice").unwrap();
+
+        let err = create(
+            "alice",
+            json!({"subject": "x", "description": "y", "owner": "bob"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("Send it to lead"), "{err}");
+
+        create("alice", json!({"subject": "part 1", "description": "y"})).unwrap();
+        let sub = tq
+            .list(None)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.subject == "part 1")
+            .unwrap();
+        assert_eq!(sub.owner.as_deref(), Some("alice"));
+        assert_eq!(sub.parent.as_deref(), Some(top.id.as_str()));
+        assert_eq!(sub.depth, 1);
+        // Claimable while the parent is in progress: it is part of that work.
+        tq.claim(&sub.id, "alice").unwrap();
+
+        // Now on a depth-1 task: one more level is over the default limit.
+        tq.complete(&top.id, "alice").unwrap();
+        let err = create("alice", json!({"subject": "part 1a", "description": "y"}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("over this team's limit of 1"), "{err}");
+
+        // The lead is not limited.
+        assert!(create(
+            "lead",
+            json!({"subject": "next", "description": "y", "owner": "bob"})
+        )
+        .is_ok());
     }
 }

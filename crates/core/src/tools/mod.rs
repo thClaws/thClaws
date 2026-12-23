@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod ask;
 pub mod bash;
+pub mod browser_handoff;
 pub mod doc_convert;
 pub mod doc_render;
 pub mod docx_create;
@@ -290,6 +291,10 @@ pub fn gate_is_active(name: &str) -> bool {
     if name == KMS_EXISTS_GATE {
         return crate::kms::any_exists();
     }
+    // dev-plan/78 C3b: offered once this engine has driven a browser.
+    if name == browser_handoff::BROWSER_GATE {
+        return crate::policy::browser_page::used();
+    }
     open_gates()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -452,6 +457,7 @@ impl ToolRegistry {
         // Optional features), registered per-surface like the media tools.
         // (They also still require HAL_API_KEY / gateway via requires_env.)
         r.register(Arc::new(AskUserTool));
+        r.register(Arc::new(browser_handoff::BrowserHandoffTool));
         r.register(Arc::new(TodoWriteTool));
         r.register(Arc::new(QuizRenderTool::new()));
         r.register(Arc::new(EnterPlanModeTool));
@@ -781,6 +787,11 @@ mod tests {
         // HAL_API_KEY is unset. Force-clear so a local export doesn't
         // make the snapshot flaky.
         let _hal = EnvGuard::new("HAL_API_KEY");
+        // BrowserHandoff appears once this process has run a browser tool.
+        let _page = crate::policy::browser_page::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::policy::browser_page::set_used(false);
         let reg = ToolRegistry::with_builtins();
         let defs = reg.tool_defs();
         let names: Vec<_> = defs.iter().map(|d| d.name.as_str()).collect();

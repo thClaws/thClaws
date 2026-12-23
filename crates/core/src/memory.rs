@@ -354,7 +354,17 @@ pub fn writable_entry_path(store: &MemoryStore, name: &str) -> Result<PathBuf> {
 /// frontmatter and merges with auto-stamped `name`, `created` (new only),
 /// `updated` (always today). Updates `MEMORY.md` to add/dedupe the
 /// bullet for this entry.
+/// dev-plan/77 M1: memory keeps no personal data when masking applies.
+fn redact_memory(text: &str) -> std::borrow::Cow<'_, str> {
+    if crate::kms::redacting() {
+        std::borrow::Cow::Owned(crate::sensitive::redact(text))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 pub fn write_entry(store: &MemoryStore, name: &str, content: &str) -> Result<PathBuf> {
+    let content = &*redact_memory(content);
     let path = writable_entry_path(store, name)?;
     let stem = path
         .file_stem()
@@ -393,6 +403,7 @@ pub fn write_entry(store: &MemoryStore, name: &str, content: &str) -> Result<Pat
 /// Append a chunk to an entry. Creates with bare body if missing.
 /// Bumps `updated:` if frontmatter present.
 pub fn append_to_entry(store: &MemoryStore, name: &str, chunk: &str) -> Result<PathBuf> {
+    let chunk = &*redact_memory(chunk);
     use std::io::Write;
     let path = writable_entry_path(store, name)?;
     let stem = path
@@ -1131,6 +1142,29 @@ mod tests {
         let index = std::fs::read_to_string(store.root.join("MEMORY.md")).unwrap();
         assert!(index.contains("[user_role](user_role.md)"));
         assert!(index.contains("senior backend engineer"));
+    }
+
+    #[test]
+    fn memory_keeps_no_personal_data_when_masking_applies() {
+        let dir = tempdir().unwrap();
+        let store = MemoryStore::new(dir.path().to_path_buf());
+        crate::kms::set_test_redaction(Some("self_learn"));
+        let p = write_entry(
+            &store,
+            "customer",
+            "---\ndescription: ลูกค้า\n---\nเลขบัตร 1-1017-00230-07-4 โทร 081-234-5678",
+        )
+        .unwrap();
+        append_to_entry(&store, "customer", "เบอร์ใหม่ 0899999999").unwrap();
+        crate::kms::set_test_redaction(None);
+        let raw = std::fs::read_to_string(p).unwrap();
+        for v in ["1-1017-00230-07-4", "081-234-5678", "0899999999"] {
+            assert!(!raw.contains(v), "{v} reached memory:\n{raw}");
+        }
+        assert!(
+            raw.contains("[เลขบัตรประชาชน]") && raw.contains("[เบอร์โทร]"),
+            "{raw}"
+        );
     }
 
     #[test]

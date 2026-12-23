@@ -26,6 +26,7 @@ struct Audit {
     sinks: Vec<Registered>,
     include_summary: bool,
     correlate_gateway: bool,
+    require_intent_for: Vec<crate::policy::IntentRequirement>,
     host: Host,
 }
 
@@ -86,6 +87,7 @@ fn build() -> Option<Audit> {
         sinks,
         include_summary: p.include_summary,
         correlate_gateway: p.correlate_gateway,
+        require_intent_for: p.require_intent_for.clone(),
         host: Host {
             engine: env!("CARGO_PKG_VERSION").to_string(),
             policy_fp,
@@ -128,12 +130,22 @@ fn actor() -> Actor {
             }
         }
     }
+    if let Some(id) = cloud_owner(std::env::var("THCLAWS_OWNER").ok()) {
+        return Actor {
+            kind: ActorKind::Cloud,
+            id,
+        };
+    }
     Actor {
         kind: ActorKind::Os,
         id: std::env::var("USER")
             .or_else(|_| std::env::var("USERNAME"))
             .unwrap_or_else(|_| "unknown".into()),
     }
+}
+
+fn cloud_owner(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 fn emit(a: &Audit, rec: &Record) {
@@ -267,6 +279,115 @@ pub fn status_line() -> String {
     }
 }
 
+/// A call that cleared every gate and is about to run.
+pub struct Intent<'a> {
+    pub tool_use_id: &'a str,
+    pub tool: &'a dyn crate::tools::Tool,
+    pub input: &'a serde_json::Value,
+    pub decision: Decision,
+    pub decided_by: &'static str,
+    /// A person approved this call at the approval gate.
+    pub approved_by_person: bool,
+    /// The `actions` check already made at dispatch, when the block is on.
+    pub checked: Option<&'a (
+        crate::policy::actions::ActionDescriptor,
+        crate::policy::actions::ActionVerdict,
+    )>,
+}
+
+/// Step 3 of "identify, decide, record, act": write `tool_intent` before
+/// the call runs. `Ok(Some(id))` links the later `tool_call`; `Ok(None)`
+/// means audit is off. `Err(message)` means the intent was required
+/// (`require_intent_for`) and no sink took it, so the call must not run;
+/// the message is for the model.
+pub async fn record_intent(i: Intent<'_>) -> Result<Option<String>, String> {
+    let Some(a) = audit() else { return Ok(None) };
+    let described;
+    let (d, effect) = match i.checked {
+        Some((d, v)) => (d, Some(v.effect)),
+        None => {
+            described = crate::policy::actions::describe_call(
+                i.tool.name(),
+                i.input,
+                i.tool.requires_approval(i.input),
+            );
+            (&described, None)
+        }
+    };
+    let required = intent_required(
+        &a.require_intent_for,
+        d,
+        effect,
+        i.approved_by_person,
+        i.tool.name(),
+    );
+    let intent_id = new_intent_id();
+    let mut rec = base(a, Event::ToolIntent);
+    fill_tool_fields(a, &mut rec, i.tool_use_id, i.tool, i.input);
+    rec.intent_id = Some(intent_id.clone());
+    rec.decision = Some(i.decision);
+    rec.decided_by = Some(i.decided_by);
+    rec.action = Some(record::Action::of(d, effect));
+    rec.required = Some(required);
+    if !required {
+        emit(a, &rec);
+        return Ok(Some(intent_id));
+    }
+    emit_required(&a.sinks, &rec.to_line())
+        .await
+        .map(|_| Some(intent_id))
+        .map_err(|e| {
+            format!(
+                "Blocked: org policy requires an audit record before this {} call runs, \
+                 and the record could not be written ({e}). The call did not run. \
+                 Do not retry it in another form; tell the user.",
+                i.tool.name()
+            )
+        })
+}
+
+fn intent_required(
+    reqs: &[crate::policy::IntentRequirement],
+    d: &crate::policy::actions::ActionDescriptor,
+    effect: Option<crate::policy::actions::Effect>,
+    approved_by_person: bool,
+    tool: &str,
+) -> bool {
+    use crate::policy::actions::{Effect, Verb};
+    use crate::policy::IntentRequirement as R;
+    reqs.iter().any(|r| match r {
+        R::Ask => approved_by_person || effect == Some(Effect::Ask),
+        R::Irreversible => {
+            matches!(d.verb, Verb::Delete | Verb::Send) || crate::payments::is_payment_tool(tool)
+        }
+    })
+}
+
+fn new_intent_id() -> String {
+    format!("i-{}", &uuid::Uuid::new_v4().simple().to_string()[..16])
+}
+
+/// Every sink must confirm the record; one that fails is counted as a
+/// drop and fails the whole write.
+async fn emit_required(sinks: &[Registered], line: &str) -> Result<(), String> {
+    let results = futures::future::join_all(sinks.iter().map(|r| r.sink.write_now(line))).await;
+    let mut failed = Vec::new();
+    for (r, res) in sinks.iter().zip(results) {
+        if let Err(e) = res {
+            r.dropped.fetch_add(1, Ordering::Relaxed);
+            failed.push(format!("{} sink: {e}", r.sink.name()));
+        }
+    }
+    if sinks.is_empty() {
+        failed.push("no audit sink".into());
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("; "))
+    }
+}
+
 /// Everything the dispatch site knows about one tool call.
 pub struct ToolCall<'a> {
     pub tool_use_id: &'a str,
@@ -278,6 +399,7 @@ pub struct ToolCall<'a> {
     pub output: &'a str,
     pub is_error: bool,
     pub duration_ms: u64,
+    pub intent_id: Option<&'a str>,
 }
 
 fn fill_tool_fields(
@@ -326,6 +448,7 @@ pub fn record_tool_call(call: ToolCall<'_>) {
     rec.output_sha256 = Some(record::sha256_hex(call.output.as_bytes()));
     rec.is_error = Some(call.is_error);
     rec.duration_ms = Some(call.duration_ms);
+    rec.intent_id = call.intent_id.map(str::to_string);
     emit(a, &rec);
 }
 
@@ -345,6 +468,19 @@ pub fn record_denied(
     emit(a, &rec);
 }
 
+/// dev-plan/77 M3. Written whatever `include_summary` says: the summary is
+/// counts only, and a data-subject request needs the trail.
+pub fn record_memory_forget(term_sha256: &str, files: usize, kmss: usize, purged: bool) {
+    let Some(a) = audit() else { return };
+    let mut rec = base(a, Event::MemoryForget);
+    rec.input_sha256 = Some(term_sha256.to_string());
+    rec.summary = Some(format!(
+        "forgot {files} file(s) in {kmss} KMS{}",
+        if purged { "; trash purged" } else { "" }
+    ));
+    emit(a, &rec);
+}
+
 pub fn decision_of(d: &crate::permissions::ApprovalDecision) -> Decision {
     match d {
         crate::permissions::ApprovalDecision::Allow => Decision::Allow,
@@ -354,3 +490,116 @@ pub fn decision_of(d: &crate::permissions::ApprovalDecision) -> Decision {
 }
 
 pub use record::ToolKind as AuditToolKind;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::actions::{ActionDescriptor, Effect, Target, Verb};
+    use crate::policy::IntentRequirement as R;
+
+    struct Broken;
+    impl sink::AuditSink for Broken {
+        fn name(&self) -> &'static str {
+            "broken"
+        }
+        fn write(&self, _: &str) -> Result<(), String> {
+            Err("disk full".into())
+        }
+    }
+
+    fn registered(sink: Box<dyn sink::AuditSink>) -> Registered {
+        Registered {
+            sink,
+            dropped: AtomicU64::new(0),
+        }
+    }
+
+    fn desc(verb: Verb) -> ActionDescriptor {
+        ActionDescriptor {
+            tool: "x".into(),
+            verb,
+            target: Target::Unknown,
+            inside_workspace: None,
+            external: None,
+            command: None,
+            browser: false,
+        }
+    }
+
+    #[test]
+    fn only_listed_kinds_are_required() {
+        let read = desc(Verb::Read);
+        let del = desc(Verb::Delete);
+        let send = desc(Verb::Send);
+        assert!(!intent_required(&[], &del, None, true, "Bash"));
+        assert!(intent_required(
+            &[R::Irreversible],
+            &del,
+            None,
+            false,
+            "Bash"
+        ));
+        assert!(intent_required(
+            &[R::Irreversible],
+            &send,
+            None,
+            false,
+            "mail__send"
+        ));
+        assert!(!intent_required(
+            &[R::Irreversible],
+            &read,
+            None,
+            true,
+            "Read"
+        ));
+        assert!(intent_required(&[R::Ask], &read, None, true, "Read"));
+        assert!(intent_required(
+            &[R::Ask],
+            &read,
+            Some(Effect::Ask),
+            false,
+            "Read"
+        ));
+        assert!(!intent_required(
+            &[R::Ask],
+            &del,
+            Some(Effect::Allow),
+            false,
+            "Bash"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_failing_sink_fails_a_required_write_and_counts_a_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = registered(Box::new(file::FileSink::new(
+            dir.path().join("a.jsonl").display().to_string(),
+        )));
+        assert!(emit_required(std::slice::from_ref(&ok), "{}").await.is_ok());
+        let sinks = vec![ok, registered(Box::new(Broken))];
+        let err = emit_required(&sinks, "{}").await.unwrap_err();
+        assert!(err.contains("broken sink: disk full"), "{err}");
+        assert_eq!(sinks[1].dropped.load(Ordering::Relaxed), 1);
+        assert!(emit_required(&[], "{}").await.is_err());
+    }
+
+    #[test]
+    fn cloud_owner_ignores_blank() {
+        assert_eq!(
+            cloud_owner(Some(" a@b.co ".into())).as_deref(),
+            Some("a@b.co")
+        );
+        assert_eq!(cloud_owner(Some("  ".into())), None);
+        assert_eq!(cloud_owner(None), None);
+    }
+
+    #[test]
+    fn intent_ids_match_the_schema_pattern() {
+        let id = new_intent_id();
+        assert_eq!(id.len(), 18);
+        assert!(id[2..]
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    }
+}

@@ -365,6 +365,7 @@ pub fn arm(headless: bool) -> Option<String> {
         let _ = std::fs::remove_file(&endpoint_file);
     }
     let _ = std::fs::remove_file(profile.join("chromium.pid"));
+    clear_stale_locks(&profile);
 
     // Chromium must exist for CDP mode to be worth arming.
     if find_chromium().is_none() {
@@ -476,6 +477,53 @@ fn hard_kill(pid: i32) {
 
 #[cfg(not(unix))]
 fn hard_kill(_pid: i32) {}
+
+/// Chromium's single-instance lock points at `<host>-<pid>`. On cloud the
+/// profile lives on the PVC, so a pod stopped while its browser ran leaves a
+/// lock naming a host that no longer exists, and every later launch refuses
+/// the profile: the browser never came back after a pause. A lock from
+/// another host or a dead pid is cleared; one held by a live local process
+/// is left alone.
+fn clear_stale_locks(profile: &std::path::Path) {
+    let Ok(target) = std::fs::read_link(profile.join("SingletonLock")) else {
+        return;
+    };
+    if lock_owner_alive(&target.to_string_lossy()) {
+        return;
+    }
+    eprintln!(
+        "\x1b[2m[browser-cdp] clearing a stale profile lock ({})\x1b[0m",
+        target.display()
+    );
+    for lock in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+        let _ = std::fs::remove_file(profile.join(lock));
+    }
+}
+
+#[cfg(unix)]
+fn lock_owner_alive(target: &str) -> bool {
+    let Some((host, pid)) = target.rsplit_once('-') else {
+        return true;
+    };
+    let Ok(pid) = pid.parse::<i32>() else {
+        return true;
+    };
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most buf.len() bytes into buf.
+    let ours = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    if !ours || host.as_bytes() != &buf[..end] {
+        return false;
+    }
+    // SAFETY: signal 0 only checks that the pid exists.
+    let alive = unsafe { libc::kill(pid, 0) } == 0;
+    alive || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(not(unix))]
+fn lock_owner_alive(_target: &str) -> bool {
+    true
+}
 
 /// How long a successful liveness probe is trusted. `ensure_up` runs before
 /// every browser tool call and `endpoint_alive` costs up to ~800 ms on a
@@ -1864,6 +1912,35 @@ mod tests {
         assert!(crate::cloud::pack::is_strippable(std::path::Path::new(
             ".thclaws/state/browser-profile/Default/Cookies"
         )));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_left_by_another_host_or_a_dead_pid_is_cleared() {
+        let gone =
+            |p: &std::path::Path| std::fs::symlink_metadata(p.join("SingletonLock")).is_err();
+        let make = |p: &std::path::Path, t: &str| {
+            for lock in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+                let _ = std::fs::remove_file(p.join(lock));
+                std::os::unix::fs::symlink(t, p.join(lock)).unwrap();
+            }
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path();
+        make(p, "ws-b51cb0ed-79d7c5ddbd-845vc-113");
+        clear_stale_locks(p);
+        assert!(gone(p) && std::fs::symlink_metadata(p.join("SingletonSocket")).is_err());
+
+        let mut buf = [0u8; 256];
+        unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+        let end = buf.iter().position(|&c| c == 0).unwrap();
+        let host = String::from_utf8_lossy(&buf[..end]).to_string();
+        make(p, &format!("{host}-{}", std::process::id()));
+        clear_stale_locks(p);
+        assert!(!gone(p), "a lock held by a live local process stays");
+        make(p, &format!("{host}-{}", i32::MAX - 7));
+        clear_stale_locks(p);
+        assert!(gone(p));
     }
 
     #[test]

@@ -159,6 +159,51 @@ The flat form works too:
 }
 ```
 
+## Personal rules (`action-rules.json`) {#action-rules}
+
+Permission modes decide *whether* thClaws asks. Personal rules decide
+*what* it must always ask about, or never do, whatever the mode. Write
+them in `~/.config/thclaws/action-rules.json`; they apply to every
+project on your machine:
+
+```json
+{
+  "rules": [
+    { "verb": "delete", "effect": "ask", "reason": "Ask me before deleting anything" },
+    { "tool": "Bash", "verb": "delete", "inside_workspace": false, "effect": "deny",
+      "reason": "Never delete outside the project folder" }
+  ]
+}
+```
+
+- Each call is reduced to a **verb** (`read`, `write`, `delete`, `send`,
+  `execute`, `navigate`) and a target: the paths it touches (inside or
+  outside the project folder), a web host, or mail recipients. A rule
+  matches when every field it names matches: `tool` (name, `*`
+  wildcards), `verb`, `inside_workspace`, `external`, `host`,
+  `command_matches` (a regex over a Bash command). The first matching
+  rule wins.
+- `effect` is `allow`, `ask` or `deny`. `ask` shows the approval window
+  for that one call, labelled **Your personal rules** with your `reason`,
+  even when permissions are `auto`; there is no "allow for session".
+  Where nobody can be asked (a `-p` run, a scheduled job, a team agent)
+  the call is refused. `deny` refuses it, and the agent tells you why.
+- If thClaws cannot tell (a shell command it cannot read), an `ask` or
+  `deny` rule counts as matched; an `allow` rule does not.
+- A project can carry its own rules in `.thclaws/action-rules.json`,
+  labelled **This workspace's rules**. It travels with the project, and
+  with `/cloud deploy`.
+- The file is read on every call, so edits apply at once. Add
+  `"enabled": false` to switch it off. A file thClaws cannot read makes
+  every call except reads ask, and the reason names the file.
+- `/policy status` lists the rule files it found.
+
+These rules are a **guard against mistakes**, not security: anyone who
+can edit the file can remove it. In an organisation with thClaws
+Enterprise, your rules can only make things stricter. The strictest of
+the org policy, the workspace rules and your rules wins, so a personal
+`allow` never lifts something the organisation asks about or forbids.
+
 ## CLI flags for a single run
 
 ```bash
