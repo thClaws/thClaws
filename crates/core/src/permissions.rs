@@ -274,6 +274,26 @@ pub trait ApprovalSink: Send + Sync {
     fn payment_budgets(&self) -> Option<Arc<crate::payments::Budgets>> {
         None
     }
+
+    /// A call an org policy rule marks `ask` (dev-plan/76 phase 3): a person
+    /// must decide this one call. "Allow for session" never covers it, and
+    /// the default is Deny so a sink with nobody behind it (auto, scripted,
+    /// `-p`, team agents) refuses instead of approving. `reason` is the
+    /// rule's text; the caller enforces `timeout` too.
+    async fn approve_required(
+        &self,
+        _req: &ApprovalRequest,
+        _reason: &str,
+        _timeout: std::time::Duration,
+    ) -> ApprovalDecision {
+        ApprovalDecision::Deny
+    }
+
+    /// Whether `approve_required` can reach a person at all right now.
+    /// `false` makes the caller refuse at once instead of waiting.
+    fn can_ask_a_person(&self) -> bool {
+        false
+    }
 }
 
 /// Always-allow sink. Matches `PermissionMode::Auto` behavior but can also be
@@ -423,6 +443,38 @@ impl ApprovalSink for ReplApprover {
         crate::payments::parse_cli_answer(&answer, &req.quote)
     }
 
+    fn can_ask_a_person(&self) -> bool {
+        true
+    }
+
+    async fn approve_required(
+        &self,
+        req: &ApprovalRequest,
+        reason: &str,
+        _timeout: std::time::Duration,
+    ) -> ApprovalDecision {
+        let preview = req.summary.clone().unwrap_or_default();
+        let prompt = format!(
+            "\n\x1b[33m[approval required] {} {preview}\n  {reason}\x1b[0m\n\x1b[90m[y]es / [n]o ▸ \x1b[0m",
+            req.tool_name
+        );
+        let answer = tokio::task::spawn_blocking(move || {
+            use std::io::{BufRead, Write};
+            let _ = std::io::stdout().write_all(prompt.as_bytes());
+            let _ = std::io::stdout().flush();
+            let mut line = String::new();
+            let _ = std::io::stdin().lock().read_line(&mut line);
+            line.trim().to_lowercase()
+        })
+        .await
+        .unwrap_or_default();
+        if matches!(answer.as_str(), "y" | "yes") {
+            ApprovalDecision::Allow
+        } else {
+            ApprovalDecision::Deny
+        }
+    }
+
     async fn approve(&self, req: &ApprovalRequest) -> ApprovalDecision {
         // "Allow for session" covers tool calls, not launching a new
         // program: an MCP spawn always reaches the user.
@@ -478,11 +530,21 @@ pub struct GuiApprovalRequest {
     /// payment modal (once / within a budget / deny) instead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub payment: Option<Value>,
+    /// Set when an org policy rule asks (dev-plan/76): the rule's reason.
+    /// The modal shows it and offers no "allow for session".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy: Option<String>,
+    /// The request timed out; the frontend drops its modal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expired: bool,
 }
 
 impl GuiApprovalRequest {
     /// The `approval_request` frame every surface dispatches.
     pub fn frame(&self, redact: bool) -> Value {
+        if self.expired {
+            return serde_json::json!({"type": "approval_expired", "id": self.id});
+        }
         let input = if redact {
             crate::tool_display::redact_json_value(&self.input)
         } else {
@@ -498,6 +560,9 @@ impl GuiApprovalRequest {
         });
         if let Some(p) = &self.payment {
             v["payment"] = p.clone();
+        }
+        if let Some(r) = &self.policy {
+            v["policy"] = Value::String(r.clone());
         }
         v
     }
@@ -535,7 +600,12 @@ pub struct GuiApprover {
     next_id: AtomicU64,
     session_allowed: AtomicBool,
     budgets: Arc<crate::payments::Budgets>,
+    /// Whether anyone is there to answer right now (multiuser: the member
+    /// has a browser tab open). `None` = assume yes, as on the desktop.
+    presence: Mutex<Option<Presence>>,
 }
+
+type Presence = Arc<dyn Fn() -> bool + Send + Sync>;
 
 impl GuiApprover {
     /// Returns the approver plus the receiver end the GUI event loop
@@ -550,8 +620,16 @@ impl GuiApprover {
             next_id: AtomicU64::new(1),
             session_allowed: AtomicBool::new(false),
             budgets: crate::payments::Budgets::new(),
+            presence: Mutex::new(None),
         });
         (approver, rx)
+    }
+
+    /// Tell `can_ask_a_person` how to see whether anyone is connected.
+    pub fn set_presence(&self, f: impl Fn() -> bool + Send + Sync + 'static) {
+        if let Ok(mut p) = self.presence.lock() {
+            *p = Some(Arc::new(f));
+        }
     }
 
     /// Satisfy the outstanding approve() call for `id`. Called by the
@@ -593,6 +671,15 @@ impl GuiApprover {
                 _ => ApprovalDecision::Deny,
             },
         );
+    }
+
+    fn forget(&self, id: u64) {
+        if let Ok(mut p) = self.pending.lock() {
+            p.remove(&id);
+        }
+        if let Ok(mut u) = self.unresolved.lock() {
+            u.remove(&id);
+        }
     }
 
     /// Snapshot of still-unresolved requests. The GUI forwarder polls
@@ -637,6 +724,8 @@ impl ApprovalSink for GuiApprover {
             summary: Some(crate::payments::summary_line(req)),
             originator: req.originator.clone(),
             payment: Some(crate::payments::gui_payload(req)),
+            policy: None,
+            expired: false,
         };
         if let Ok(mut u) = self.unresolved.lock() {
             u.insert(id, out.clone());
@@ -653,6 +742,59 @@ impl ApprovalSink for GuiApprover {
         resp_rx
             .await
             .unwrap_or(crate::payments::PaymentDecision::Deny)
+    }
+
+    fn can_ask_a_person(&self) -> bool {
+        let here = self
+            .presence
+            .lock()
+            .ok()
+            .and_then(|p| p.clone())
+            .map_or(true, |f| f());
+        here && !self.tx.is_closed()
+    }
+
+    async fn approve_required(
+        &self,
+        req: &ApprovalRequest,
+        reason: &str,
+        timeout: std::time::Duration,
+    ) -> ApprovalDecision {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (resp_tx, resp_rx) = oneshot::channel();
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.insert(id, resp_tx);
+        }
+        let out = GuiApprovalRequest {
+            id,
+            tool_name: req.tool_name.clone(),
+            input: req.input.clone(),
+            summary: req.summary.clone(),
+            originator: req.originator.clone(),
+            payment: None,
+            policy: Some(reason.to_string()),
+            expired: false,
+        };
+        if let Ok(mut u) = self.unresolved.lock() {
+            u.insert(id, out.clone());
+        }
+        if self.tx.send(out.clone()).is_err() {
+            self.forget(id);
+            return ApprovalDecision::Deny;
+        }
+        match tokio::time::timeout(timeout, resp_rx).await {
+            // One call, not the session: AllowForSession sets no flag here.
+            Ok(Ok(ApprovalDecision::Deny)) | Ok(Err(_)) => ApprovalDecision::Deny,
+            Ok(Ok(_)) => ApprovalDecision::Allow,
+            Err(_) => {
+                self.forget(id);
+                let _ = self.tx.send(GuiApprovalRequest {
+                    expired: true,
+                    ..out
+                });
+                ApprovalDecision::Deny
+            }
+        }
     }
 
     async fn approve(&self, req: &ApprovalRequest) -> ApprovalDecision {
@@ -673,6 +815,8 @@ impl ApprovalSink for GuiApprover {
             summary: req.summary.clone(),
             originator: req.originator.clone(),
             payment: None,
+            policy: None,
+            expired: false,
         };
         if let Ok(mut u) = self.unresolved.lock() {
             u.insert(id, out.clone());
@@ -713,6 +857,69 @@ mod tests {
             originator: AgentOrigin::Main,
         };
         assert_eq!(a.approve(&req).await, ApprovalDecision::Allow);
+    }
+
+    #[tokio::test]
+    async fn a_policy_ask_never_auto_approves() {
+        let req = ApprovalRequest {
+            tool_name: "X".into(),
+            input: serde_json::json!({}),
+            summary: None,
+            originator: AgentOrigin::Main,
+        };
+        let a = AutoApprover;
+        assert!(!a.can_ask_a_person());
+        assert_eq!(
+            a.approve_required(&req, "r", std::time::Duration::from_secs(1))
+                .await,
+            ApprovalDecision::Deny
+        );
+    }
+
+    #[tokio::test]
+    async fn allow_for_session_does_not_cover_a_policy_ask() {
+        let (g, mut rx) = GuiApprover::new();
+        let req = ApprovalRequest {
+            tool_name: "Bash".into(),
+            input: serde_json::json!({"command": "rm x"}),
+            summary: None,
+            originator: AgentOrigin::Main,
+        };
+        let g2 = g.clone();
+        let r = req.clone();
+        let t = tokio::spawn(async move {
+            g2.approve_required(
+                &r,
+                "deletes need approval",
+                std::time::Duration::from_secs(5),
+            )
+            .await
+        });
+        let sent = rx.recv().await.unwrap();
+        assert_eq!(sent.policy.as_deref(), Some("deletes need approval"));
+        g.resolve(sent.id, ApprovalDecision::AllowForSession);
+        assert_eq!(t.await.unwrap(), ApprovalDecision::Allow);
+        // The next policy ask still goes to the person.
+        let g3 = g.clone();
+        let t2 = tokio::spawn(async move {
+            g3.approve_required(
+                &req,
+                "deletes need approval",
+                std::time::Duration::from_secs(5),
+            )
+            .await
+        });
+        let again = rx.recv().await.unwrap();
+        g.resolve(again.id, ApprovalDecision::Deny);
+        assert_eq!(t2.await.unwrap(), ApprovalDecision::Deny);
+    }
+
+    #[test]
+    fn closed_gui_channel_means_nobody_to_ask() {
+        let (g, rx) = GuiApprover::new();
+        assert!(g.can_ask_a_person());
+        drop(rx);
+        assert!(!g.can_ask_a_person());
     }
 
     #[tokio::test]

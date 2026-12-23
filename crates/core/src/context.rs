@@ -85,6 +85,19 @@ impl ProjectContext {
     /// `bare` keeps the base prompt, the date and the working directory and
     /// drops what depends on the folder: git state and project instructions.
     pub fn build_system_prompt_with(&self, base: &str, bare: bool) -> String {
+        let (shared, own) = self.build_system_prompt_split(base, bare);
+        match (shared.is_empty(), own.is_empty()) {
+            (_, true) => shared,
+            (true, false) => own,
+            (false, false) => format!("{shared}\n\n{own}"),
+        }
+    }
+
+    /// The same text in two parts: what every folder shares (base prompt,
+    /// date) and what belongs to this folder (working directory, git,
+    /// project instructions). Joined with a blank line they are exactly
+    /// [`Self::build_system_prompt_with`].
+    pub fn build_system_prompt_split(&self, base: &str, bare: bool) -> (String, String) {
         let mut parts: Vec<String> = Vec::new();
 
         if !base.trim().is_empty() {
@@ -104,6 +117,9 @@ impl ProjectContext {
              memory.",
             prompt_date()
         ));
+
+        let shared = parts.join("\n\n");
+        let mut parts: Vec<String> = Vec::new();
 
         // Under a workspace host the agent's folder and the user's files are
         // two different directories, and the model had no way to tell which is
@@ -131,7 +147,7 @@ impl ProjectContext {
         }
 
         if bare {
-            return parts.join("\n\n");
+            return (shared, parts.join("\n\n"));
         }
 
         if let Some(git) = &self.git {
@@ -145,7 +161,7 @@ impl ProjectContext {
             parts.push(format!("# Project instructions\n{}", instr.trim()));
         }
 
-        parts.join("\n\n")
+        (shared, parts.join("\n\n"))
     }
 }
 

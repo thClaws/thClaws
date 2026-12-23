@@ -112,6 +112,11 @@ pub struct Schedule {
     #[serde(default = "default_true")]
     pub enabled: bool,
 
+    /// dev-plan/78: where the result goes besides the file — `"line"` pushes
+    /// it to the owner bound through `/line`. Empty = the file only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deliver: Vec<String>,
+
     /// When true, the daemon also watches the schedule's `cwd`
     /// recursively for filesystem changes and fires the job on
     /// (debounced) events — in addition to any cron schedule. Same
@@ -241,6 +246,9 @@ impl ScheduleStore {
     /// don't silently replace; the user calls `rm` then `add` if they
     /// want to overwrite (avoids accidental data loss on a typo).
     pub fn add(&mut self, schedule: Schedule) -> Result<()> {
+        if shared_workspace() {
+            return Err(Error::Config(SHARED_REFUSAL.into()));
+        }
         if self.get(&schedule.id).is_some() {
             return Err(Error::Config(format!(
                 "schedule id '{}' already exists — `thclaws schedule rm {}` first",
@@ -424,6 +432,12 @@ pub fn run_once_with(
     }
 
     let outcome = spawn_job(&schedule, binary_path)?;
+    deliver_result(
+        &schedule.deliver,
+        &schedule.cwd,
+        &format!("schedule {id}"),
+        &outcome,
+    );
 
     if let Some(entry) = store.get_mut(id) {
         entry.last_run = Some(Utc::now().to_rfc3339());
@@ -443,7 +457,59 @@ pub fn run_once_with(
 }
 
 fn spawn_job(schedule: &Schedule, binary_path: &Path) -> Result<RunOutcome> {
-    let log_dir = log_dir_for(&schedule.id)?;
+    let result_dir = schedule
+        .cwd
+        .join(".thclaws")
+        .join("state")
+        .join("schedule")
+        .join(&schedule.id);
+    spawn_print(
+        &PrintJob {
+            log_id: &schedule.id,
+            prompt: &schedule.prompt,
+            cwd: &schedule.cwd,
+            model: schedule.model.as_deref(),
+            resume_session: schedule.resume_session.as_deref(),
+            max_iterations: schedule.max_iterations,
+            timeout_secs: schedule.timeout_secs,
+            env: ("THCLAWS_SCHEDULE_ID", &schedule.id),
+            result_dir: &result_dir,
+            on_spawn: None,
+        },
+        binary_path,
+    )
+}
+
+/// One `thclaws --print` run: what a schedule fires, and what a webhook
+/// (dev-plan/78 C1) fires with its payload already fenced into `prompt`.
+pub struct PrintJob<'a> {
+    /// Names the diagnostics folder `~/.local/share/thclaws/logs/<log_id>/`.
+    pub log_id: &'a str,
+    pub prompt: &'a str,
+    pub cwd: &'a Path,
+    pub model: Option<&'a str>,
+    pub resume_session: Option<&'a str>,
+    pub max_iterations: Option<usize>,
+    pub timeout_secs: Option<u64>,
+    /// Tags the child so it can tell what launched it.
+    pub env: (&'a str, &'a str),
+    /// The clean result lands at `<result_dir>/<ts>.md`.
+    pub result_dir: &'a Path,
+    /// Called with the child's pid right after spawn.
+    pub on_spawn: Option<&'a dyn Fn(u32)>,
+}
+
+/// `<root>/.thclaws/bots/<slug>` → `<root>`: the files an agent of a
+/// multi-agent workspace shares (dev-plan/61).
+pub fn agent_workspace_root(cwd: &Path) -> Option<PathBuf> {
+    let bots = cwd.parent()?;
+    let dot = bots.parent()?;
+    (bots.file_name()? == "bots" && dot.file_name()? == ".thclaws")
+        .then(|| dot.parent().map(Path::to_path_buf))?
+}
+
+pub fn spawn_print(job: &PrintJob, binary_path: &Path) -> Result<RunOutcome> {
+    let log_dir = log_dir_for(job.log_id)?;
     std::fs::create_dir_all(&log_dir)?;
     // Filesystem-safe timestamp: `2026-05-06T13-42-09Z` — colons in
     // RFC 3339 break Windows filenames, so we substitute `-`.
@@ -457,38 +523,36 @@ fn spawn_job(schedule: &Schedule, binary_path: &Path) -> Result<RunOutcome> {
     // what the prompt was — no need to ask the agent to "save to a file".
     // Diagnostics (stderr: the MCP banner, warnings, errors) go to the
     // separate log under ~/.local/share so the result file stays clean.
-    let result_dir = schedule
-        .cwd
-        .join(".thclaws")
-        .join("state")
-        .join("schedule")
-        .join(&schedule.id);
-    std::fs::create_dir_all(&result_dir)?;
-    let result_path = result_dir.join(format!("{ts}.md"));
+    std::fs::create_dir_all(job.result_dir)?;
+    let result_path = job.result_dir.join(format!("{ts}.md"));
     let result_file = std::fs::File::create(&result_path)?;
 
     let mut cmd = Command::new(binary_path);
     cmd.arg("--print")
-        .arg(&schedule.prompt)
-        .current_dir(&schedule.cwd)
+        .arg(job.prompt)
+        .current_dir(job.cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::from(result_file))
         .stderr(Stdio::from(log_file));
-    if let Some(ref m) = schedule.model {
+    if let Some(m) = job.model {
         cmd.arg("--model").arg(m);
     }
     // Heartbeat: continue the same session across fires. Print mode now
     // persists sessions + honors --resume, so history accumulates.
-    if let Some(ref sid) = schedule.resume_session {
+    if let Some(sid) = job.resume_session {
         cmd.arg("--resume").arg(sid);
     }
-    if let Some(n) = schedule.max_iterations {
+    if let Some(n) = job.max_iterations {
         cmd.arg("--max-iterations").arg(n.to_string());
     }
-    // Tag the spawned process so any child can tell it was launched
-    // by the scheduler (e.g. for hook authors who want to skip
-    // certain interactive behavior).
-    cmd.env("THCLAWS_SCHEDULE_ID", &schedule.id);
+    cmd.env(job.env.0, job.env.1);
+    // A schedule is fired by the host, which has no workspace root of its
+    // own; an agent in a multi-agent workspace gets it from the supervisor.
+    // Without it the run is confined to the agent's folder and cannot reach
+    // the workspace's files the agent itself can.
+    if let Some(root) = agent_workspace_root(job.cwd) {
+        cmd.env("THCLAWS_WORKSPACE_ROOT", root);
+    }
 
     // `CREATE_NO_WINDOW` on Windows so each scheduled fire doesn't
     // flash a console window — same trick the GUI binary uses for
@@ -503,8 +567,11 @@ fn spawn_job(schedule: &Schedule, binary_path: &Path) -> Result<RunOutcome> {
     let mut child = cmd
         .spawn()
         .map_err(|e| Error::Tool(format!("spawn '{}': {e}", binary_path.display())))?;
+    if let Some(f) = job.on_spawn {
+        f(child.id());
+    }
 
-    let timeout = schedule.timeout_secs.map(Duration::from_secs);
+    let timeout = job.timeout_secs.map(Duration::from_secs);
     let (exit_code, timed_out) = match timeout {
         None => (
             child
@@ -523,6 +590,72 @@ fn spawn_job(schedule: &Schedule, binary_path: &Path) -> Result<RunOutcome> {
         duration: started.elapsed(),
         timed_out,
     })
+}
+
+/// The message a delivery target gets: status, the start of the result, and
+/// where the full file is.
+pub fn result_message(title: &str, cwd: &Path, outcome: &RunOutcome) -> String {
+    const MAX: usize = 1500;
+    let head = if outcome.timed_out {
+        format!("⚠️ {title}: หมดเวลา")
+    } else if outcome.exit_code == Some(0) {
+        format!("✅ {title} เสร็จแล้ว")
+    } else {
+        format!("⚠️ {title} ไม่สำเร็จ (exit {:?})", outcome.exit_code)
+    };
+    let text = std::fs::read_to_string(&outcome.result_path).unwrap_or_default();
+    let text = text.trim();
+    let body = if text.chars().count() > MAX {
+        format!("{}…", text.chars().take(MAX).collect::<String>())
+    } else {
+        text.to_string()
+    };
+    let file = outcome
+        .result_path
+        .strip_prefix(cwd)
+        .unwrap_or(&outcome.result_path)
+        .display()
+        .to_string();
+    format!("{head}\n\n{body}\n\nผลเต็ม: {file}")
+}
+
+/// Send a finished run's result to its `deliver` targets. The file is
+/// already written; this is best effort and only logs a failure.
+pub fn deliver_result(targets: &[String], cwd: &Path, title: &str, outcome: &RunOutcome) {
+    for t in targets {
+        match t.as_str() {
+            "file" => {}
+            "line" => {
+                let cfg = match crate::line::LineConfig::load_in(
+                    cwd,
+                    crate::bridge::folder_trusted(cwd),
+                ) {
+                    Ok(Some(c)) => c,
+                    _ => {
+                        eprintln!("[deliver] {title}: LINE is not connected here (/line), result kept in the file");
+                        continue;
+                    }
+                };
+                let msg = result_message(title, cwd, outcome);
+                let rt = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        eprintln!("[deliver] {title}: {e}");
+                        continue;
+                    }
+                };
+                if let Err(e) = rt.block_on(crate::line::LineClient::new(cfg).push(msg)) {
+                    eprintln!("[deliver] {title}: LINE push failed: {e}");
+                }
+            }
+            other => {
+                eprintln!("[deliver] {title}: unknown target '{other}', result kept in the file")
+            }
+        }
+    }
 }
 
 /// Block on a child up to `timeout`. If the timeout elapses, kill
@@ -1288,6 +1421,33 @@ pub fn in_process_scheduler_wanted(
     !print && !no_scheduler && !supervised_child
 }
 
+/// dev-plan/78 §4b gap 1: a shared (multiuser) workspace has one schedule
+/// store in the pod's one `$HOME`, so every member would see and run every
+/// other member's schedules, and a fire carries no member identity. Until
+/// schedules have a member owner, a shared workspace has none.
+static SHARED_WORKSPACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub const SHARED_REFUSAL: &str =
+    "schedules are not available in a shared workspace yet (each would run for every member)";
+
+pub fn mark_shared_workspace() {
+    SHARED_WORKSPACE.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn shared_workspace() -> bool {
+    SHARED_WORKSPACE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// What the cloud keepalive reports, so the reaper wakes the runner for it.
+pub fn next_fire_for_keepalive() -> Option<String> {
+    if shared_workspace() {
+        return None;
+    }
+    ScheduleStore::load()
+        .ok()
+        .and_then(|st| st.next_fire_across_all(Utc::now()))
+        .map(|t| t.to_rfc3339())
+}
+
 pub fn spawn_scheduler_task(binary: PathBuf) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut sched = InProcessScheduler::new(binary);
@@ -1972,6 +2132,7 @@ mod tests {
                 watch_workspace: false,
                 last_run: None,
                 last_exit: None,
+                deliver: Vec::new(),
                 run_at: None,
             })
             .unwrap();
@@ -1998,6 +2159,7 @@ mod tests {
             watch_workspace: false,
             last_run: None,
             last_exit: None,
+            deliver: Vec::new(),
             run_at: None,
         };
         store.add(mk("dup")).unwrap();
@@ -2020,6 +2182,7 @@ mod tests {
             watch_workspace: false,
             last_run: None,
             last_exit: None,
+            deliver: Vec::new(),
             run_at: None,
         };
         assert!(store.add(bad).is_err());
@@ -2043,6 +2206,7 @@ mod tests {
                 watch_workspace: false,
                 last_run: None,
                 last_exit: None,
+                deliver: Vec::new(),
                 run_at: None,
             })
             .unwrap();
@@ -2085,6 +2249,7 @@ mod tests {
             watch_workspace: false,
             last_run: None,
             last_exit: None,
+            deliver: Vec::new(),
             run_at: None,
         };
         let outcome = spawn_job(&schedule, &fake).unwrap();
@@ -2692,6 +2857,7 @@ mod tests {
             watch_workspace: false,
             last_run: None,
             last_exit: None,
+            deliver: Vec::new(),
             run_at: None,
         };
         assert!(parse_last_run(&s).is_none());
@@ -2712,6 +2878,7 @@ mod tests {
             watch_workspace: false,
             last_run: Some("2026-05-06T12:34:56Z".into()),
             last_exit: None,
+            deliver: Vec::new(),
             run_at: None,
         };
         let parsed = parse_last_run(&s).unwrap();
@@ -2778,6 +2945,7 @@ mod tests {
                 watch_workspace: false,
                 last_run: Some(week_ago),
                 last_exit: None,
+                deliver: Vec::new(),
                 run_at: None,
             })
             .unwrap();
@@ -2839,6 +3007,7 @@ mod tests {
                 watch_workspace: false,
                 last_run: Some(two_min_ago.clone()),
                 last_exit: None,
+                deliver: Vec::new(),
                 run_at: None,
             })
             .unwrap();
@@ -2856,6 +3025,7 @@ mod tests {
                 watch_workspace: false,
                 last_run: None,
                 last_exit: None,
+                deliver: Vec::new(),
                 run_at: None,
             })
             .unwrap();
@@ -2873,6 +3043,7 @@ mod tests {
                 watch_workspace: false,
                 last_run: Some(two_min_ago.clone()),
                 last_exit: None,
+                deliver: Vec::new(),
                 run_at: None,
             })
             .unwrap();
@@ -3012,6 +3183,7 @@ mod tests {
             watch_workspace: false,
             last_run: None,
             last_exit: None,
+            deliver: Vec::new(),
             run_at: None,
         };
         let outcome = spawn_job(&schedule, &fake).unwrap();
@@ -3040,5 +3212,17 @@ mod tests {
         if let Ok(d) = log_dir_for(&schedule.id) {
             let _ = std::fs::remove_dir_all(d);
         }
+    }
+
+    #[test]
+    fn a_run_in_an_agent_folder_gets_the_workspace_root() {
+        let p = Path::new("/workspace/.thclaws/bots/main");
+        assert_eq!(agent_workspace_root(p), Some(PathBuf::from("/workspace")));
+        assert_eq!(agent_workspace_root(Path::new("/workspace")), None);
+        assert_eq!(agent_workspace_root(Path::new("/w/bots/main")), None);
+        assert_eq!(
+            agent_workspace_root(Path::new("/w/.thclaws/state/main")),
+            None
+        );
     }
 }

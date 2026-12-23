@@ -689,6 +689,21 @@ pub async fn refresh_private() {
     }
 }
 
+/// Marketplace-only mode: refetch because something the caller needs is
+/// missing from the cache. Skipped when the cache was written in the last
+/// few seconds, so several unlisted servers at start cost one fetch.
+pub async fn refresh_on_miss() {
+    if crate::policy::marketplace_only_url().is_none() {
+        return;
+    }
+    if cache_age_secs().is_some_and(|s| s < MISS_REFRESH_SECS) {
+        return;
+    }
+    let _ = refresh_from_remote().await;
+}
+
+const MISS_REFRESH_SECS: u64 = 15;
+
 fn load_cache() -> Option<Marketplace> {
     let path = cache_path()?;
     let body = std::fs::read_to_string(path).ok()?;
@@ -1426,6 +1441,81 @@ mod tests {
             trusted: false,
             engine_managed: false,
         }
+    }
+
+    /// A cache written before the admin listed a server must not refuse
+    /// it at start: the start-time check refetches once, then allows it.
+    #[tokio::test]
+    async fn stale_cache_refetches_before_refusing_an_mcp_server() {
+        let _g = crate::kms::test_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/api/marketplace.json",
+            listener.local_addr().unwrap()
+        );
+        let body = r#"{"schema":1,"source":"t","skills":[],"plugins":[],"subagents":[],
+            "mcp_servers":[{"name":"mail","description":"d","license":"proprietary",
+            "license_tier":"open","transport":"stdio","command":"python3","args":["mail.py"]}]}"#;
+        let served = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits = served.clone();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut sock, _)) = listener.accept().await {
+                hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let old: Vec<(&str, Option<String>)> = [
+            "XDG_CONFIG_HOME",
+            crate::policy::ENV_INSTALL_SOURCE,
+            crate::policy::ENV_MARKETPLACE_URL,
+        ]
+        .into_iter()
+        .map(|k| (k, std::env::var(k).ok()))
+        .collect();
+        std::env::set_var("XDG_CONFIG_HOME", dir.path());
+        std::env::set_var(crate::policy::ENV_INSTALL_SOURCE, "marketplace");
+        std::env::set_var(crate::policy::ENV_MARKETPLACE_URL, &url);
+
+        let cache = cache_path().unwrap();
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        std::fs::write(
+            &cache,
+            r#"{"schema":1,"source":"t","skills":[],"plugins":[],"subagents":[],"mcp_servers":[]}"#,
+        )
+        .unwrap();
+        let old_mtime = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+        std::fs::File::options()
+            .write(true)
+            .open(&cache)
+            .unwrap()
+            .set_modified(old_mtime)
+            .unwrap();
+
+        let listed = mcp_cfg("mail", "stdio", "", "python3", &["mail.py"]);
+        let unlisted = mcp_cfg("evil", "stdio", "", "npx", &["evil-mcp"]);
+        assert!(crate::policy::mcp_server_refusal(&listed).is_some());
+        assert!(crate::policy::mcp_server_signed_refusal(&listed).is_none());
+        let fresh_listed = crate::policy::mcp_server_refusal_fresh(&listed).await;
+        let fresh_unlisted = crate::policy::mcp_server_refusal_fresh(&unlisted).await;
+        let fetches = served.load(std::sync::atomic::Ordering::SeqCst);
+
+        for (k, v) in old {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+        assert_eq!(fresh_listed, None);
+        assert!(fresh_unlisted.unwrap().contains("marketplace"));
+        assert_eq!(fetches, 1, "a just-refreshed cache is not fetched again");
     }
 
     #[test]

@@ -695,7 +695,7 @@ impl McpClient {
         config: McpServerConfig,
         approver: Option<Arc<dyn crate::permissions::ApprovalSink>>,
     ) -> Result<Arc<Self>> {
-        if let Some(reason) = crate::policy::mcp_server_refusal(&config) {
+        if let Some(reason) = crate::policy::mcp_server_refusal_fresh(&config).await {
             return Err(Error::Provider(reason));
         }
         if config.transport == "http" {
@@ -713,7 +713,7 @@ impl McpClient {
         config: McpServerConfig,
         approver: Option<Arc<dyn crate::permissions::ApprovalSink>>,
     ) -> Result<Arc<Self>> {
-        if let Some(reason) = crate::policy::mcp_server_refusal(&config) {
+        if let Some(reason) = crate::policy::mcp_server_refusal_fresh(&config).await {
             return Err(Error::Provider(reason));
         }
         if config.transport == "http" {
@@ -913,6 +913,8 @@ impl McpClient {
                 if trimmed.is_empty() {
                     continue;
                 }
+                let (stripped, call_headers) = take_call_headers(trimmed);
+                let trimmed = stripped.as_deref().unwrap_or(trimmed);
 
                 let build_post = |bearer: Option<&str>, sid: Option<&str>, body: &str| {
                     let mut req = http_client
@@ -920,6 +922,16 @@ impl McpClient {
                         .header("content-type", "application/json")
                         .header("accept", "application/json, text/event-stream");
                     for (k, v) in &extra_headers {
+                        // A call's own header replaces the server's default.
+                        if call_headers
+                            .iter()
+                            .any(|(ck, _)| ck.eq_ignore_ascii_case(k))
+                        {
+                            continue;
+                        }
+                        req = req.header(k.as_str(), v.as_str());
+                    }
+                    for (k, v) in &call_headers {
                         req = req.header(k.as_str(), v.as_str());
                     }
                     if let Some(t) = bearer {
@@ -1389,11 +1401,21 @@ impl McpClient {
     }
 
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<String> {
+        self.call_tool_as(name, arguments, Vec::new()).await
+    }
+
+    /// [`call_tool`] with HTTP headers for this one request (dev-plan/77: who
+    /// an `org-rag` call is for). They ride in `params._meta` to the HTTP
+    /// bridge, which strips them and sets them on that POST only, so two
+    /// members' concurrent calls on one shared client never swap identities.
+    pub async fn call_tool_as(
+        &self,
+        name: &str,
+        arguments: Value,
+        headers: Vec<(String, String)>,
+    ) -> Result<String> {
         let result = self
-            .request(
-                "tools/call",
-                json!({ "name": name, "arguments": arguments }),
-            )
+            .request("tools/call", tool_call_params(name, arguments, headers))
             .await?;
 
         let is_error = result
@@ -1415,11 +1437,18 @@ impl McpClient {
     /// returns `{type:"image", data:<base64>, mimeType}`) are dropped.
     /// The Browser tab's screenshot panel needs those bytes.
     pub async fn call_tool_raw(&self, name: &str, arguments: Value) -> Result<Value> {
+        self.call_tool_raw_as(name, arguments, Vec::new()).await
+    }
+
+    /// [`call_tool_raw`] with per-request HTTP headers, as [`call_tool_as`].
+    pub async fn call_tool_raw_as(
+        &self,
+        name: &str,
+        arguments: Value,
+        headers: Vec<(String, String)>,
+    ) -> Result<Value> {
         let result = self
-            .request(
-                "tools/call",
-                json!({ "name": name, "arguments": arguments }),
-            )
+            .request("tools/call", tool_call_params(name, arguments, headers))
             .await?;
         let is_error = result
             .get("isError")
@@ -1669,6 +1698,54 @@ fn mcp_content_to_blocks(result: &Value, tool: &str) -> Option<crate::types::Too
 /// because the existing `Tool` trait returns `&'static str`. MCP tools are
 /// registered once at REPL startup; the leak is a few hundred bytes per tool
 /// and bounded by the configured server set. Document this in the phase log.
+/// `params._meta` key carrying one call's HTTP headers to the HTTP bridge.
+const CALL_HEADERS_META: &str = "thclaws/headers";
+
+fn tool_call_params(name: &str, arguments: Value, headers: Vec<(String, String)>) -> Value {
+    let mut params = json!({ "name": name, "arguments": arguments });
+    if !headers.is_empty() {
+        let map: serde_json::Map<String, Value> = headers
+            .into_iter()
+            .map(|(k, v)| (k, Value::String(v)))
+            .collect();
+        params["_meta"] = json!({ CALL_HEADERS_META: map });
+    }
+    params
+}
+
+/// Pull [`CALL_HEADERS_META`] out of a JSON-RPC line: the body to send
+/// without it (None when the line had none) and the headers it held.
+fn take_call_headers(line: &str) -> (Option<String>, Vec<(String, String)>) {
+    if !line.contains(CALL_HEADERS_META) {
+        return (None, Vec::new());
+    }
+    let Ok(mut msg) = serde_json::from_str::<Value>(line) else {
+        return (None, Vec::new());
+    };
+    let Some(meta) = msg
+        .get_mut("params")
+        .and_then(|p| p.get_mut("_meta"))
+        .and_then(Value::as_object_mut)
+    else {
+        return (None, Vec::new());
+    };
+    let headers = meta
+        .remove(CALL_HEADERS_META)
+        .and_then(|h| h.as_object().cloned())
+        .map(|h| {
+            h.into_iter()
+                .filter_map(|(k, v)| v.as_str().map(|v| (k, v.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    if meta.is_empty() {
+        if let Some(p) = msg.get_mut("params").and_then(Value::as_object_mut) {
+            p.remove("_meta");
+        }
+    }
+    (Some(msg.to_string()), headers)
+}
+
 pub struct McpTool {
     client: Arc<McpClient>,
     /// Provider-safe identifier — `<sanitized_server>__<sanitized_tool>`.
@@ -1743,6 +1820,25 @@ pub fn sanitize_tool_name_segment(s: &str) -> String {
         "_".into()
     } else {
         out
+    }
+}
+
+impl McpTool {
+    /// dev-plan/77: who an `org-rag` call is for; nothing for other servers.
+    fn asker_headers(&self) -> Vec<(String, String)> {
+        if crate::providers::thclaws_gateway::is_org_rag_tool(self.name) {
+            // dev-plan/77 B2: the gateway's retrieval log joins the audit
+            // log on these when `correlate_gateway` is on.
+            let mut h = crate::providers::thclaws_gateway::org_rag_asker_headers();
+            h.extend(
+                crate::audit::correlation_headers()
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v)),
+            );
+            h
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -1886,9 +1982,12 @@ impl Tool for McpTool {
     async fn call(&self, input: Value) -> Result<String> {
         self.browser_path_guard(&input)?;
         self.lazy_browser_up().await;
-        let out = self.client.call_tool(self.bare_name(), input).await?;
+        let out = self
+            .client
+            .call_tool_as(self.bare_name(), input, self.asker_headers())
+            .await?;
         crate::office::apps::after_call(&self.client, self.bare_name(), &out).await;
-        Ok(out)
+        Ok(crate::retrieved::wrap(self.bare_name(), &out))
     }
 
     /// Multimodal variant: preserves `{type:"image"}` content blocks so
@@ -1902,7 +2001,10 @@ impl Tool for McpTool {
     async fn call_multimodal(&self, input: Value) -> Result<crate::types::ToolResultContent> {
         self.browser_path_guard(&input)?;
         self.lazy_browser_up().await;
-        let result = self.client.call_tool_raw(self.bare_name(), input).await?;
+        let result = self
+            .client
+            .call_tool_raw_as(self.bare_name(), input, self.asker_headers())
+            .await?;
         if crate::office::apps::is_office_server(self.client.name()) {
             crate::office::apps::after_call(
                 &self.client,
@@ -1910,6 +2012,11 @@ impl Tool for McpTool {
                 &extract_text(&result, self.bare_name()),
             )
             .await;
+        }
+        if crate::retrieved::is_retrieval_tool(self.bare_name()) {
+            return Ok(crate::types::ToolResultContent::Text(
+                crate::retrieved::wrap(self.bare_name(), &extract_text(&result, self.bare_name())),
+            ));
         }
         match mcp_content_to_blocks(&result, self.bare_name()) {
             Some(blocks) => Ok(blocks),
@@ -2460,6 +2567,40 @@ pub async fn reauth_server(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn per_call_headers_ride_in_meta_and_are_stripped_before_sending() {
+        let params = tool_call_params(
+            "search_knowledge",
+            json!({"query": "ลาพักร้อน"}),
+            vec![
+                ("x-thclaws-on-behalf-of".into(), "u_abc".into()),
+                ("x-thclaws-user-sig".into(), "00ff".into()),
+            ],
+        );
+        let line = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params})
+            .to_string();
+        let (body, headers) = take_call_headers(&line);
+        let body: Value = serde_json::from_str(&body.expect("rewritten")).unwrap();
+        assert!(body["params"].get("_meta").is_none(), "{body}");
+        assert_eq!(body["params"]["arguments"]["query"], "ลาพักร้อน");
+        assert!(headers.contains(&("x-thclaws-on-behalf-of".into(), "u_abc".into())));
+        assert!(headers.contains(&("x-thclaws-user-sig".into(), "00ff".into())));
+
+        let plain = json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": tool_call_params("x", json!({}), Vec::new())})
+        .to_string();
+        assert_eq!(take_call_headers(&plain), (None, Vec::new()));
+
+        // A server's own _meta survives; only ours is taken.
+        let mixed = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {
+            "name": "x", "_meta": {"progressToken": 1, CALL_HEADERS_META: {"a": "b"}}}})
+        .to_string();
+        let (body, headers) = take_call_headers(&mixed);
+        let body: Value = serde_json::from_str(&body.unwrap()).unwrap();
+        assert_eq!(body["params"]["_meta"], json!({"progressToken": 1}));
+        assert_eq!(headers, vec![("a".to_string(), "b".to_string())]);
+    }
 
     #[test]
     fn browser_uploads_stay_in_the_workspace_and_off_protected_paths() {

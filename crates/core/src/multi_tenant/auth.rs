@@ -212,6 +212,7 @@ pub fn verify_identity(
             use ed25519_dalek::Verifier;
             key.verify(message.as_bytes(), &sig)
                 .map_err(|_| AuthError::SigMismatch)?;
+            crate::multi_tenant::member::record_claim(user_id, timestamp_secs, sig_hex);
         }
     }
 

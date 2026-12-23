@@ -29,7 +29,9 @@
 //! (branding, allow-list, gateway, SSO) — those live in their respective
 //! modules and *consult* `policy::active()` to see whether to apply.
 
+pub mod actions;
 pub mod allowlist;
+pub mod browser_page;
 pub mod error;
 pub mod verify;
 
@@ -117,6 +119,36 @@ pub struct Policies {
     /// dev-plan/74 — pay-per-use for approved sources, inside company limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payments: Option<PaymentsPolicy>,
+    /// dev-plan/76 — per-call rules: what a tool may do, to what.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<actions::ActionsPolicy>,
+    /// dev-plan/77 — what the agent may remember between sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<MemoryPolicy>,
+}
+
+/// Session memory (`auto_learn`). `auto_learn: deny` switches it off
+/// whatever settings say; `redact_pii` forces masking before a session is
+/// filed (on or off), where without it masking follows `sensitive`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MemoryPolicy {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub auto_learn: AutoLearnRule,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redact_pii: Option<bool>,
+    /// dev-plan/77 M2: a ceiling on every KMS's retention, in days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_days: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AutoLearnRule {
+    #[default]
+    Allow,
+    Deny,
 }
 
 /// Micropayments only: web reads, APIs, per-call data. A policy without
@@ -187,6 +219,9 @@ pub struct RuntimePolicy {
     /// refuses to bind.
     #[serde(default = "default_true")]
     pub allow_serve: bool,
+    /// Force secret redaction on (or off) whatever settings say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redact_secrets: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -202,6 +237,20 @@ pub struct AuditPolicy {
     /// so gateway-side logs join on the same keys. Default true.
     #[serde(default = "default_true")]
     pub correlate_gateway: bool,
+    /// Actions whose `tool_intent` record must be written before they run
+    /// (dev-plan/76 phase 2). For these a failed write refuses the call;
+    /// every other intent stays fail-open.
+    #[serde(default)]
+    pub require_intent_for: Vec<IntentRequirement>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IntentRequirement {
+    /// A person approved the call, or an `actions` rule says `ask`.
+    Ask,
+    /// Delete, send, or a payment tool: cannot be taken back.
+    Irreversible,
 }
 
 fn default_batch() -> usize {
@@ -411,6 +460,18 @@ pub fn runtime() -> Option<&'static RuntimePolicy> {
     active()
         .and_then(|a| a.policy.policies.runtime.as_ref())
         .filter(|r| r.enabled)
+}
+
+/// The active `memory` block, when enabled.
+pub fn memory() -> Option<&'static MemoryPolicy> {
+    active()
+        .and_then(|a| a.policy.policies.memory.as_ref())
+        .filter(|m| m.enabled)
+}
+
+/// Whether the org has switched session memory off.
+pub fn auto_learn_denied() -> bool {
+    memory().is_some_and(|m| m.auto_learn == AutoLearnRule::Deny)
 }
 
 /// The active `payments` block, when enabled.
@@ -641,19 +702,39 @@ pub fn marketplace_only_from_env(source: Option<&str>, url: Option<&str>) -> Opt
 /// so `/mcp add`, marketplace installs, plugin-contributed servers and
 /// hand-edited mcp.json all meet the same rule.
 pub fn mcp_server_refusal(cfg: &crate::mcp::McpServerConfig) -> Option<String> {
-    if let Some(reason) = active().and_then(|a| mcp_server_refusal_with(cfg, &a.policy)) {
+    mcp_server_signed_refusal(cfg).or_else(|| mcp_server_marketplace_refusal(cfg))
+}
+
+/// [`mcp_server_refusal`] for the point where a server starts: a server
+/// missing from the cached private catalogue triggers one refetch before
+/// it is refused, so one the admin listed after the cache was written runs
+/// on this start instead of the next.
+pub async fn mcp_server_refusal_fresh(cfg: &crate::mcp::McpServerConfig) -> Option<String> {
+    if let Some(reason) = mcp_server_signed_refusal(cfg) {
         return Some(reason);
     }
-    if marketplace_only_url().is_some()
+    mcp_server_marketplace_refusal(cfg)?;
+    crate::marketplace::refresh_on_miss().await;
+    mcp_server_marketplace_refusal(cfg)
+}
+
+/// The signed-policy half of [`mcp_server_refusal`]. Config load filters
+/// on this alone: the marketplace half reads a cache that may predate the
+/// admin's change, so it is left to [`mcp_server_refusal_fresh`] at start.
+pub fn mcp_server_signed_refusal(cfg: &crate::mcp::McpServerConfig) -> Option<String> {
+    active().and_then(|a| mcp_server_refusal_with(cfg, &a.policy))
+}
+
+fn mcp_server_marketplace_refusal(cfg: &crate::mcp::McpServerConfig) -> Option<String> {
+    (marketplace_only_url().is_some()
         && !cfg.engine_managed
-        && !crate::marketplace::mcp_server_listed(cfg)
-    {
-        return Some(format!(
+        && !crate::marketplace::mcp_server_listed(cfg))
+    .then(|| {
+        format!(
             "mcp '{}' blocked: only MCP servers from your organisation's marketplace may run",
             cfg.name
-        ));
-    }
-    None
+        )
+    })
 }
 
 /// With `allow_external_mcp: false`, an HTTP server must match
@@ -769,6 +850,14 @@ pub fn load_or_refuse() -> Result<bool, PolicyError> {
 /// `Err(PolicyError::InvalidConfig)` so the binary refuses to start
 /// with a clear message naming the bad field.
 fn validate_policies(policy: &Policy, path: &PathBuf) -> Result<(), PolicyError> {
+    if let Some(a) = &policy.policies.actions {
+        if let Err(message) = a.validate() {
+            return Err(PolicyError::InvalidConfig {
+                path: path.clone(),
+                message,
+            });
+        }
+    }
     if let Some(g) = &policy.policies.gateway {
         if g.enabled && g.url.trim().is_empty() {
             return Err(PolicyError::InvalidConfig {
@@ -854,6 +943,15 @@ fn validate_policies(policy: &Policy, path: &PathBuf) -> Result<(), PolicyError>
 
 /// Multi-line summary for `/policy status` (REPL + GUI).
 pub fn status_text() -> String {
+    let mut s = org_status_text();
+    if let Some(l) = actions::local_status() {
+        s.push('\n');
+        s.push_str(&l);
+    }
+    s
+}
+
+fn org_status_text() -> String {
     let Some(a) = active() else {
         return "no org policy active (open-core defaults)".to_string();
     };
@@ -914,7 +1012,42 @@ pub fn status_text() -> String {
         if !r.deny_tools.is_empty() {
             parts.push(format!("tools denied: {}", r.deny_tools.join(", ")));
         }
+        if let Some(b) = r.redact_secrets {
+            parts.push(format!(
+                "secret redaction forced {}",
+                if b { "on" } else { "off" }
+            ));
+        }
         lines.push(format!("runtime: {}", parts.join(" · ")));
+    }
+    if let Some(a) = actions::active() {
+        lines.push(format!(
+            "actions: {} rule(s), default {:?}, org domains: {}",
+            a.rules.len(),
+            a.default,
+            if a.org_domains.is_empty() {
+                "none".to_string()
+            } else {
+                a.org_domains.join(", ")
+            }
+        ));
+    }
+    if let Some(m) = memory() {
+        lines.push(format!(
+            "memory: auto_learn {} · redact_pii {} · retention {}",
+            match m.auto_learn {
+                AutoLearnRule::Allow => "allowed",
+                AutoLearnRule::Deny => "denied",
+            },
+            m.redact_pii.map_or("follows sensitive", |b| if b {
+                "forced on"
+            } else {
+                "forced off"
+            }),
+            m.retention_days
+                .filter(|d| *d > 0)
+                .map_or("per KMS".to_string(), |d| format!("at most {d} days"))
+        ));
     }
     lines.join("\n")
 }
@@ -1339,12 +1472,31 @@ mod tests {
     }
 
     #[test]
+    fn require_intent_for_parses_known_kinds_and_rejects_others() {
+        let a: AuditPolicy = serde_json::from_str(
+            r#"{"enabled":true,"sinks":[{"type":"file"}],"require_intent_for":["ask","irreversible"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            a.require_intent_for,
+            vec![IntentRequirement::Ask, IntentRequirement::Irreversible]
+        );
+        let none: AuditPolicy = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        assert!(none.require_intent_for.is_empty());
+        assert!(serde_json::from_str::<AuditPolicy>(
+            r#"{"enabled":true,"require_intent_for":["everything"]}"#
+        )
+        .is_err());
+    }
+
+    #[test]
     fn validate_rejects_audit_enabled_without_sinks() {
         let p = audit_policy(AuditPolicy {
             enabled: true,
             sinks: vec![],
             include_summary: true,
             correlate_gateway: true,
+            require_intent_for: vec![],
         });
         let r = validate_policies(&p, &PathBuf::from("/tmp/x.json"));
         assert!(matches!(r, Err(PolicyError::InvalidConfig { .. })));
@@ -1362,6 +1514,7 @@ mod tests {
             }],
             include_summary: true,
             correlate_gateway: true,
+            require_intent_for: vec![],
         });
         let r = validate_policies(&p, &PathBuf::from("/tmp/x.json"));
         assert!(matches!(r, Err(PolicyError::InvalidConfig { .. })));
@@ -1376,6 +1529,7 @@ mod tests {
             sinks: vec![AuditSinkConfig::File { path: None }],
             include_summary: true,
             correlate_gateway: false,
+            require_intent_for: vec![],
         });
         assert!(validate_policies(&on, &PathBuf::from("/tmp/x.json")).is_ok());
     }
@@ -1470,6 +1624,32 @@ mod tests {
     }
 
     #[test]
+    fn memory_block_parses_and_rejects_unknown_rules() {
+        let p: Policy = serde_json::from_str(
+            r#"{"version":1,"policies":{"memory":{"enabled":true,
+                "auto_learn":"deny","redact_pii":true,"retention_days":90}},"signature":"x"}"#,
+        )
+        .unwrap();
+        let m = p.policies.memory.as_ref().unwrap();
+        assert_eq!(m.auto_learn, AutoLearnRule::Deny);
+        assert_eq!(m.redact_pii, Some(true));
+        assert_eq!(m.retention_days, Some(90));
+
+        let p: Policy = serde_json::from_str(
+            r#"{"version":1,"policies":{"memory":{"enabled":true}},"signature":"x"}"#,
+        )
+        .unwrap();
+        let m = p.policies.memory.as_ref().unwrap();
+        assert_eq!(m.auto_learn, AutoLearnRule::Allow);
+        assert_eq!(m.redact_pii, None);
+
+        assert!(serde_json::from_str::<Policy>(
+            r#"{"version":1,"policies":{"memory":{"enabled":true,"auto_learn":"sometimes"}},"signature":"x"}"#,
+        )
+        .is_err());
+    }
+
+    #[test]
     fn runtime_block_parses_and_defaults_to_permissive() {
         // Absent block: every accessor answers like open-core.
         let p: Policy =
@@ -1495,6 +1675,7 @@ mod tests {
             deny_tools: vec!["Bash".into()],
             allow_remote: false,
             allow_serve: false,
+            redact_secrets: None,
         };
         assert!(!disabled.enabled);
         let json = serde_json::to_string(&RuntimePolicy {
@@ -1548,6 +1729,8 @@ mod tests {
                 runtime: None,
                 marketplace: None,
                 payments: None,
+                actions: None,
+                memory: None,
             },
             signature: Some("sig".into()),
         };

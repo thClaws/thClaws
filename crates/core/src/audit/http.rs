@@ -83,6 +83,12 @@ impl Flusher {
             return;
         }
         let n = lines.len() as u64;
+        if self.post(&lines).await.is_err() {
+            self.dropped.fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
+    async fn post(&self, lines: &[String]) -> Result<(), String> {
         let body = lines.join("\n") + "\n";
         let mut rb = self
             .client
@@ -93,23 +99,25 @@ impl Flusher {
         if let Some(a) = self.auth.as_deref().filter(|a| !a.is_empty()) {
             rb = rb.header("authorization", a);
         }
-        match rb.send().await {
-            Ok(r) if r.status().is_success() => {}
-            Ok(r) => {
-                self.dropped.fetch_add(n, Ordering::Relaxed);
-                eprintln!("[audit] http sink {}: {}", self.url, r.status());
-            }
-            Err(e) => {
-                self.dropped.fetch_add(n, Ordering::Relaxed);
-                eprintln!("[audit] http sink {}: {e}", self.url);
-            }
-        }
+        let err = match rb.send().await {
+            Ok(r) if r.status().is_success() => return Ok(()),
+            Ok(r) => r.status().to_string(),
+            Err(e) => e.to_string(),
+        };
+        eprintln!("[audit] http sink {}: {err}", self.url);
+        Err(err)
     }
 }
 
 impl AuditSink for HttpSink {
     fn name(&self) -> &'static str {
         "http"
+    }
+
+    fn write_now(&self, line: &str) -> futures::future::BoxFuture<'static, Result<(), String>> {
+        let f = self.flusher();
+        let lines = vec![line.to_string()];
+        Box::pin(async move { f.post(&lines).await })
     }
 
     fn write(&self, line: &str) -> Result<(), String> {
@@ -184,6 +192,26 @@ mod tests {
         assert_eq!(reqs.len(), 1);
         assert_eq!(String::from_utf8_lossy(&reqs[0].body).lines().count(), 2);
         assert_eq!(sink.dropped_in_flight(), 0);
+    }
+
+    #[tokio::test]
+    async fn write_now_posts_at_once_and_reports_failure() {
+        let ok = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(202))
+            .expect(1)
+            .mount(&ok)
+            .await;
+        let sink = HttpSink::new(ok.uri(), None, 50, 3600);
+        assert!(sink.write_now("{}").await.is_ok());
+
+        let down = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&down)
+            .await;
+        let sink = HttpSink::new(down.uri(), None, 50, 3600);
+        assert!(sink.write_now("{}").await.is_err());
     }
 
     #[tokio::test]

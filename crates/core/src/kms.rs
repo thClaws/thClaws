@@ -206,6 +206,10 @@ pub struct KmsManifest {
     /// existed and what a KMS whose entry page was deleted goes back to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
+    /// dev-plan/77 M2: pages older than this many days go to the trash.
+    /// `0` = never; absent = the default (see `kms_retention::effective_days`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_days: Option<u32>,
 }
 
 pub const KMS_SCHEMA_VERSION: &str = "1.0";
@@ -852,6 +856,7 @@ pub fn create(name: &str, scope: KmsScope) -> Result<KmsRef> {
         schema_version: KMS_SCHEMA_VERSION.into(),
         frontmatter_required: std::collections::BTreeMap::new(),
         entry: None,
+        retention_days: None,
     };
     write_file(
         kref.manifest_path(),
@@ -2629,6 +2634,21 @@ pub fn sanitize_alias(raw: &str) -> String {
 ///
 /// Empty string when no active KMS or when active names resolve to
 /// nothing.
+fn kms_block_heading(name: &str, scope: &str, memory: bool) -> String {
+    if memory {
+        format!(
+            "## KMS: {name} ({scope}) — MEMORY\n\
+             Notes this agent filed itself from past sessions: may be stale, and not a \
+             source. Every answer that uses one, however short, ends with \
+             `(from memory: {name}/<page>)` (in the user's language) so the user can tell \
+             memory from a document; never cite it as a document. A fact the user must \
+             rely on needs organisation knowledge or the user's confirmation.\n"
+        )
+    } else {
+        format!("## KMS: {name} ({scope})\n")
+    }
+}
+
 pub fn system_prompt_section(active: &[String]) -> String {
     let mut parts = Vec::new();
     let mut traits = VaultTraits::default();
@@ -2640,7 +2660,7 @@ pub fn system_prompt_section(active: &[String]) -> String {
         // `KmsWrite`'s own description, and it cost 1.3 KB per attached
         // base on every request. `KmsRead(kind: "schema")` still reads it.
         let schema = read_text_capped(&kref.schema_path(), 100, 5000);
-        let mut block = format!("## KMS: {name} ({scope})\n", scope = kref.scope.as_str());
+        let mut block = kms_block_heading(name, kref.scope.as_str(), is_memory_kms(name));
         if !schema.trim().is_empty() && schema.trim() != SCHEMA_TEMPLATE.trim() {
             block.push_str(&format!("\n### Schema\n{}\n", schema.trim()));
         }
@@ -3754,7 +3774,7 @@ fn drop_search_index(kref: &KmsRef) {
     let _ = kref;
 }
 
-fn fire_index_delete(kref: &KmsRef, page_stem: &str) {
+pub(crate) fn fire_index_delete(kref: &KmsRef, page_stem: &str) {
     #[cfg(feature = "kms_search_index")]
     crate::kms_search_index::on_page_mutated(
         &kref.root,
@@ -3768,7 +3788,7 @@ fn fire_index_delete(kref: &KmsRef, page_stem: &str) {
 /// Reject any mutation of a read-only shared-agent KMS (dev-plan/41).
 /// Guards the core write paths so slash commands, ingest, and merge are
 /// covered uniformly — not just the model-callable tools.
-fn ensure_writable(kref: &KmsRef) -> Result<()> {
+pub(crate) fn ensure_writable(kref: &KmsRef) -> Result<()> {
     if kref.read_only() {
         return Err(Error::Tool(format!(
             "KMS '{}' is read-only (shared agent) — fork the agent to edit it",
@@ -3790,8 +3810,87 @@ fn page_is_uncurated_stub(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// dev-plan/77 B4: the auto-learn KMS. Its pages are the agent's own
+/// notes (memory), not documents, and are labelled so in the prompt and UI.
+static MEMORY_KMS: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+pub fn set_memory_kms(name: Option<String>) {
+    *MEMORY_KMS.write().unwrap_or_else(|e| e.into_inner()) = name;
+}
+
+pub fn is_memory_kms(name: &str) -> bool {
+    MEMORY_KMS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_deref()
+        == Some(name)
+}
+
+/// dev-plan/77 M1: the KMS whose writes are redacted, i.e. the auto-learn
+/// KMS when masking applies. Set from `AppConfig::apply_process_globals`.
+static REDACTED_KMS: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+pub fn set_redacted_kms(name: Option<String>) {
+    *REDACTED_KMS.write().unwrap_or_else(|e| e.into_inner()) = name;
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_REDACTED_KMS: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether memory writes are redacted at all: the same switch as the
+/// auto-learn KMS, so `MemoryWrite` cannot keep what the KMS refuses.
+pub fn redacting() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_REDACTED_KMS.with(|t| t.borrow().as_ref().map(|_| true)) {
+        return on;
+    }
+    REDACTED_KMS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some()
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_redaction(name: Option<&str>) {
+    TEST_REDACTED_KMS.with(|t| *t.borrow_mut() = name.map(String::from));
+}
+
+/// Whether writes to the KMS called `name` are redacted.
+pub fn redacts_name(name: &str) -> bool {
+    redacts(&KmsRef {
+        name: name.to_string(),
+        scope: KmsScope::Project,
+        root: PathBuf::new(),
+    })
+}
+
+fn redacts(kref: &KmsRef) -> bool {
+    #[cfg(test)]
+    if let Some(hit) = TEST_REDACTED_KMS.with(|t| t.borrow().as_ref().map(|n| *n == kref.name)) {
+        return hit;
+    }
+    REDACTED_KMS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_deref()
+        == Some(kref.name.as_str())
+}
+
+/// Memory keeps no personal data: a page bound for the auto-learn KMS has
+/// ids, phones, plates and names replaced by their type before it lands.
+fn redact_for<'a>(kref: &KmsRef, text: &'a str) -> std::borrow::Cow<'a, str> {
+    if redacts(kref) {
+        std::borrow::Cow::Owned(crate::sensitive::redact(text))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 pub fn write_page(kref: &KmsRef, page_name: &str, content: &str) -> Result<PathBuf> {
     ensure_writable(kref)?;
+    let content = &*redact_for(kref, content);
     let path = writable_page_path(kref, page_name)?;
     // Whatever a vault starts with is what it is about, so the first
     // page created becomes its entry page. Recorded once: after this
@@ -3983,6 +4082,7 @@ fn body_has_leading_heading(body: &str) -> bool {
 /// already present.
 pub fn append_to_page(kref: &KmsRef, page_name: &str, chunk: &str) -> Result<PathBuf> {
     ensure_writable(kref)?;
+    let chunk = &*redact_for(kref, chunk);
     use std::io::Write;
     let path = writable_page_path(kref, page_name)?;
     let stem = path
@@ -4052,6 +4152,7 @@ pub fn edit_page(
     replace_all: bool,
 ) -> Result<(PathBuf, usize)> {
     ensure_writable(kref)?;
+    let new = &*redact_for(kref, new);
     if old.is_empty() {
         return Err(Error::Tool("`old` is empty — nothing to find".into()));
     }
@@ -7053,7 +7154,7 @@ async fn llm_link_oneshot(
 /// regenerated rather than line-edited: the old code filtered out
 /// lines containing `(pages/<stem>.md)`, which also nuked any index
 /// line whose *summary text* happened to mention another page's link.
-fn remove_index_bullet(kref: &KmsRef, _stem: &str) -> Result<()> {
+pub(crate) fn remove_index_bullet(kref: &KmsRef, _stem: &str) -> Result<()> {
     if index_batch_active() {
         return Ok(());
     }
@@ -7088,7 +7189,7 @@ fn update_index_for_write(
 /// M6.25 BUG #7: append a header-style log entry for greppability.
 /// `## [YYYY-MM-DD] verb | alias`. Pre-fix `- date verb src → dest`
 /// bullets weren't greppable as "give me the last 5 ingests".
-fn append_log_header(kref: &KmsRef, verb: &str, alias: &str) -> Result<()> {
+pub(crate) fn append_log_header(kref: &KmsRef, verb: &str, alias: &str) -> Result<()> {
     use std::io::Write;
     let path = kref.log_path();
     let line = format!("## [{}] {verb} | {alias}\n", crate::usage::today_str());
@@ -7518,6 +7619,7 @@ fn migrate_0_to_1(kref: &KmsRef, dry_run: bool) -> Result<Vec<String>> {
             schema_version: "1.0".into(),
             frontmatter_required: std::collections::BTreeMap::new(),
             entry: entry_page(kref),
+            retention_days: None,
         };
         write_file(
             &manifest_path,
@@ -7804,6 +7906,8 @@ pub fn build_update_payload() -> serde_json::Value {
                 "name": k.name,
                 "scope": k.scope.as_str(),
                 "active": active.contains(&k.name),
+                "memory": is_memory_kms(&k.name),
+                "retention_days": crate::kms_retention::effective_days(&k),
             })
         })
         .collect();
@@ -7827,6 +7931,23 @@ pub(crate) fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 #[cfg(test)]
+mod memory_label_tests {
+    #[test]
+    fn the_auto_learn_kms_is_labelled_memory_and_others_are_not() {
+        let m = super::kms_block_heading("self_learn", "project", true);
+        assert!(
+            m.starts_with("## KMS: self_learn (project) — MEMORY"),
+            "{m}"
+        );
+        assert!(m.contains("(from memory: self_learn/<page>)") && m.contains("not a"));
+        assert_eq!(
+            super::kms_block_heading("hr", "user", false),
+            "## KMS: hr (user)\n"
+        );
+    }
+}
+
+#[cfg(test)]
 mod name_traversal_tests {
     use super::*;
 
@@ -7845,6 +7966,40 @@ mod tests {
     use super::*;
 
     // ─── sources as a first-class layer ───────────────────────────────
+
+    #[test]
+    fn the_auto_learn_kms_keeps_no_personal_data() {
+        let _home = scoped_home();
+        let mem = create("mem-redact", KmsScope::Project).unwrap();
+        let other = create("notes-plain", KmsScope::Project).unwrap();
+        TEST_REDACTED_KMS.with(|t| *t.borrow_mut() = Some("mem-redact".into()));
+        let session = "คุณสมชายเลขบัตร 1101700230074 โทร 0812345678 ขอเลื่อนนัด";
+
+        let p = write_page(&mem, "s1", session).unwrap();
+        append_to_page(&mem, "s1", "\nโทรกลับ 081-234-5678").unwrap();
+        edit_page(
+            &mem,
+            "s1",
+            "ขอเลื่อนนัด",
+            "ขอเลื่อนนัด (เบอร์ใหม่ 0899999999)",
+            false,
+        )
+        .unwrap();
+        let page = std::fs::read_to_string(&p).unwrap();
+        for value in ["1101700230074", "0812345678", "081-234-5678", "0899999999"] {
+            assert!(!page.contains(value), "{value} reached memory:\n{page}");
+        }
+        assert!(
+            page.contains("[เลขบัตรประชาชน]") && page.contains("[เบอร์โทร]"),
+            "{page}"
+        );
+
+        let q = write_page(&other, "s1", session).unwrap();
+        assert!(std::fs::read_to_string(&q)
+            .unwrap()
+            .contains("1101700230074"));
+        TEST_REDACTED_KMS.with(|t| *t.borrow_mut() = None);
+    }
 
     #[test]
     fn an_uncurated_stub_is_not_kept_in_the_trash() {
@@ -10662,6 +10817,7 @@ mod tests {
             schema_version: "1.0".into(),
             frontmatter_required: required,
             entry: None,
+            retention_days: None,
         };
         std::fs::write(k.manifest_path(), serde_json::to_string_pretty(&m).unwrap()).unwrap();
         let read = k.read_manifest().unwrap();
@@ -10707,6 +10863,7 @@ mod tests {
             schema_version: "1.0".into(),
             frontmatter_required: required,
             entry: None,
+            retention_days: None,
         };
         std::fs::write(k.manifest_path(), serde_json::to_string_pretty(&m).unwrap()).unwrap();
         std::fs::write(k.pages_dir().join("a.md"), "---\ncategory: x\n---\nbody\n").unwrap();
@@ -10736,6 +10893,7 @@ mod tests {
             schema_version: "1.0".into(),
             frontmatter_required: required,
             entry: None,
+            retention_days: None,
         };
         std::fs::write(k.manifest_path(), serde_json::to_string_pretty(&m).unwrap()).unwrap();
         // Research page without `sources:` → flagged.
@@ -10780,6 +10938,7 @@ mod tests {
             schema_version: "1.0".into(),
             frontmatter_required: required,
             entry: None,
+            retention_days: None,
         };
         std::fs::write(k.manifest_path(), serde_json::to_string_pretty(&m).unwrap()).unwrap();
         std::fs::write(k.pages_dir().join("bare.md"), "no frontmatter\n").unwrap();
@@ -10985,6 +11144,7 @@ mod tests {
             schema_version: "1.0".into(),
             frontmatter_required: required,
             entry: None,
+            retention_days: None,
         };
         std::fs::write(k.manifest_path(), serde_json::to_string_pretty(&m).unwrap()).unwrap();
         // Self-linked pages so we don't trip orphan/broken-link checks.

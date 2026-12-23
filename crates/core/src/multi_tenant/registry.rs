@@ -41,6 +41,33 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// A member's own approval channel (dev-plan/76 phase 3). Requests from
+/// this member's turns reach only this member's browser tabs, and only
+/// their answers resolve them: nothing is shared with another member.
+#[derive(Clone)]
+pub struct MemberApproval {
+    pub approver: Arc<crate::permissions::GuiApprover>,
+    pub frames: tokio::sync::broadcast::Sender<String>,
+}
+
+impl MemberApproval {
+    /// Needs a tokio runtime (the forwarder task); `None` without one.
+    pub fn new() -> Option<Self> {
+        let rt = tokio::runtime::Handle::try_current().ok()?;
+        let (approver, mut rx) = crate::permissions::GuiApprover::new();
+        let (frames, _) = tokio::sync::broadcast::channel::<String>(32);
+        let out = frames.clone();
+        rt.spawn(async move {
+            while let Some(req) = rx.recv().await {
+                let _ = out.send(req.frame(false).to_string());
+            }
+        });
+        let seen = frames.clone();
+        approver.set_presence(move || seen.receiver_count() > 0);
+        Some(Self { approver, frames })
+    }
+}
+
 /// One slot in the registry — the user's session handle + bookkeeping
 /// for eviction decisions.
 pub struct UserSession {
@@ -205,7 +232,14 @@ impl UserSessionRegistry {
             .map(str::trim)
             .filter(|n| !n.is_empty())
             .map(str::to_string);
-        let handle = Arc::new(spawn_with_roots(self.config.approver.clone(), Some(roots)));
+        let member_approval = MemberApproval::new();
+        let approver: Arc<dyn ApprovalSink> = match &member_approval {
+            Some(m) => m.approver.clone(),
+            None => self.config.approver.clone(),
+        };
+        let mut handle = spawn_with_roots(approver, Some(roots));
+        handle.member_approval = member_approval;
+        let handle = Arc::new(handle);
         let session = Arc::new(UserSession {
             user_id: user_id.clone(),
             handle,
@@ -597,6 +631,87 @@ mod tests {
         assert_eq!(reg.active_user_count(), 1);
     }
 
+    /// dev-plan/76 phase 3: a member's policy approval reaches only that
+    /// member, the answer resolves only their request, and silence denies.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_members_approval_never_reaches_another_member() {
+        use crate::permissions::{AgentOrigin, ApprovalDecision, ApprovalRequest};
+        let dir = tempfile::tempdir().unwrap();
+        let reg = UserSessionRegistry::new(config_with_root(
+            10,
+            Duration::from_secs(60),
+            dir.path().into(),
+        ));
+        let a = reg.get_or_spawn(&UserId::new_for_test("alice"), None);
+        let b = reg.get_or_spawn(&UserId::new_for_test("bob"), None);
+        let ma = a
+            .handle
+            .member_approval
+            .clone()
+            .expect("alice has her own channel");
+        let mb = b
+            .handle
+            .member_approval
+            .clone()
+            .expect("bob has his own channel");
+        assert!(!Arc::ptr_eq(&ma.approver, &mb.approver));
+
+        // Nobody connected: a person cannot be asked.
+        assert!(!ma.approver.can_ask_a_person());
+        let mut a_tab = ma.frames.subscribe();
+        let mut b_tab = mb.frames.subscribe();
+        assert!(ma.approver.can_ask_a_person());
+
+        let req = ApprovalRequest {
+            tool_name: "mail__send_email".into(),
+            input: serde_json::json!({"to": "buyer@outside.example"}),
+            summary: None,
+            originator: AgentOrigin::Main,
+        };
+        let approver = ma.approver.clone();
+        let r = req.clone();
+        let waiting = tokio::spawn(async move {
+            approver
+                .approve_required(&r, "outside mail needs approval", Duration::from_secs(5))
+                .await
+        });
+        let frame: serde_json::Value = serde_json::from_str(
+            &tokio::time::timeout(Duration::from_secs(2), a_tab.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(frame["type"], "approval_request");
+        assert_eq!(frame["policy"], "outside mail needs approval");
+        assert!(b_tab.try_recv().is_err(), "bob saw alice's request");
+
+        // Bob's approver cannot resolve it; Alice's can.
+        mb.approver
+            .resolve_frame(&serde_json::json!({"id": frame["id"], "decision": "allow"}));
+        assert!(!waiting.is_finished());
+        ma.approver.resolve_frame(
+            &serde_json::json!({"id": frame["id"], "decision": "allow_for_session"}),
+        );
+        assert_eq!(waiting.await.unwrap(), ApprovalDecision::Allow);
+
+        // No answer: denied when the wait runs out, and the modal is told.
+        let d = ma
+            .approver
+            .approve_required(&req, "x", Duration::from_millis(200))
+            .await;
+        assert_eq!(d, ApprovalDecision::Deny);
+        let mut saw_expired = false;
+        while let Ok(Ok(f)) = tokio::time::timeout(Duration::from_secs(2), a_tab.recv()).await {
+            if f.contains("approval_expired") {
+                saw_expired = true;
+                break;
+            }
+        }
+        assert!(saw_expired, "the tab is told the request expired");
+        assert!(ma.approver.unresolved_requests().is_empty());
+    }
+
     #[test]
     fn different_users_get_different_handles() {
         let reg = UserSessionRegistry::new(config(10, Duration::from_secs(60)));
@@ -860,8 +975,11 @@ mod tests {
         reg.get_or_spawn(&UserId::new_for_test("idle"), None);
         assert_eq!(reg.active_user_count(), 1);
         let evictor = reg.spawn_evictor(Duration::from_millis(20));
-        // Wait long enough for idle to exceed 50ms + a sweep cycle.
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        // Idle passes 50ms, then a sweep runs; allow for a loaded test host.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while reg.active_user_count() > 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert_eq!(reg.active_user_count(), 0);
         evictor.abort();
     }

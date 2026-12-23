@@ -86,22 +86,25 @@ that every emitted record validates.
 |---|---|---|---|
 | `v` | int | ✓ | always `1` |
 | `ts` | string | ✓ | RFC 3339 UTC, ms precision |
-| `event` | enum | ✓ | `tool_call` · `tool_denied` · `session_start` · `session_end` |
+| `event` | enum | ✓ | `tool_intent` · `tool_call` · `tool_denied` · `session_start` · `session_end` · `memory_forget` (`/kms forget` ran: `input_sha256` is the term's digest, `summary` the counts; the term is never written) |
 | `session_id` | string | ✓ | matches the session JSONL filename |
 | `turn` | int | ✓ | 1-based assistant turn within the session |
 | `tool_use_id` | string | tool events | provider-issued id; joins to the session JSONL `tool_use` block |
 | `tool` | string | tool events | registry name (`Bash`, `Write`, `mcp__<server>__<tool>` …) |
 | `tool_kind` | enum | tool events | `builtin` · `mcp` · `plugin` · `workflow` |
 | `mcp_server` | string | mcp only | server name from `mcp.json` |
-| `actor` | object | ✓ | `{kind: "sso" \| "multiuser" \| "os", id: string}` — `sso` = email/sub from the active OIDC session; `multiuser` = `x-thclaws-user`; `os` = login name |
+| `actor` | object | ✓ | `{kind: "sso" \| "multiuser" \| "cloud" \| "os", id: string}` — `sso` = email/sub from the active OIDC session; `multiuser` = `x-thclaws-user`; `cloud` = the owner's email on a personal hosted runner (`THCLAWS_OWNER`); `os` = login name |
 | `host` | object | ✓ | `{engine: "0.120.0", policy_fp: "<sha256 prefix>", machine: "<stable hash>"}` |
 | `decision` | enum | tool events | `allow` · `allow_for_session` · `deny` |
-| `decided_by` | enum | tool events | `auto` · `repl` · `gui` · `bot:line` · `bot:telegram` · `bot:messenger` · `hook` · `policy` (programmatic sinks) |
+| `decided_by` | enum | tool events | `auto` · `repl` · `gui` · `bot:line` · `bot:telegram` · `bot:messenger` · `hook` · `policy` · `audit` (a required intent could not be written) |
+| `intent_id` | string | `tool_intent`; `tool_call` when an intent was written | `i-` + 16 hex; joins an intent to its result |
+| `action` | object | `tool_intent` | `{verb, target, inside_workspace?, external?, effect?}` — what the call does: verb `read`·`write`·`delete`·`send`·`execute`·`navigate`; target kind `paths`·`host`·`recipients`·`command`·`unknown`; `effect` is the `actions` rule verdict when that block is on |
+| `required` | bool | `tool_intent` | `true` when `require_intent_for` made this write fail-closed |
 | `deny_reason` | string | deny only | hook stderr / policy message, ≤256 bytes |
 | `confine` | object | Bash only | `{mode: "workspace" \| "strict" \| "off", enforced: bool}` — `enforced:false` = platform confiner unavailable, ran unconfined |
 | `targets` | string[] | file tools | workspace-relative paths touched (Write/Edit/Read/Glob targets); no content |
-| `summary` | string | optional | tool-defined, ≤256 bytes, redaction-safe (Bash: first line of command; MCP: tool name only). Omitted when `include_summary:false` |
-| `input_sha256` | string | tool events | digest of the canonical JSON input as stored in the session JSONL |
+| `summary` | string | optional; required on `memory_forget` | tool-defined, ≤256 bytes, redaction-safe (Bash: first line of command; MCP: tool name only). Omitted when `include_summary:false` |
+| `input_sha256` | string | tool events, `memory_forget` | digest of the canonical JSON input as stored in the session JSONL; on `memory_forget`, of the forgotten term (lower-cased, or its digits for a number) |
 | `output_sha256` | string | tool_call | digest of the tool result text |
 | `is_error` | bool | tool_call | tool result `is_error` |
 | `duration_ms` | int | tool_call | wall-clock of the tool body only |
@@ -126,7 +129,7 @@ Example:
 {"v":1,"ts":"2026-09-05T03:12:44.101Z","event":"tool_call","session_id":"2026-09-05T03-10-02_a1b2","turn":7,"tool_use_id":"toolu_01XYZ","tool":"Bash","tool_kind":"builtin","actor":{"kind":"sso","id":"alice@acme.example"},"host":{"engine":"0.120.0","policy_fp":"9f3c1a2b","machine":"m-4d1e"},"decision":"allow","decided_by":"repl","confine":{"mode":"workspace","enforced":true},"summary":"git status","input_sha256":"e0d3e391760d0a9b6c24bf66cecfc5a66557784782cbc704052385bf6e9bb287","output_sha256":"88769d72e94c3c66a0fef812c005f5a13d72d8ad647386b6590dbdecb42a5bfd","is_error":false,"duration_ms":42}
 ```
 
-JSON Schema (draft 2020-12):
+JSON Schema (draft 2020-12), as checked in:
 
 ```json
 {
@@ -138,20 +141,27 @@ JSON Schema (draft 2020-12):
   "properties": {
     "v": {"const": 1},
     "ts": {"type": "string", "format": "date-time"},
-    "event": {"enum": ["tool_call", "tool_denied", "session_start", "session_end"]},
+    "event": {"enum": ["tool_intent", "tool_call", "tool_denied", "session_start", "session_end"]},
     "session_id": {"type": "string"},
     "turn": {"type": "integer", "minimum": 0},
     "tool_use_id": {"type": "string"},
     "tool": {"type": "string"},
     "tool_kind": {"enum": ["builtin", "mcp", "plugin", "workflow"]},
     "mcp_server": {"type": "string"},
+    "intent_id": {"type": "string", "pattern": "^i-[0-9a-f]{16}$"},
     "actor": {"type": "object", "required": ["kind", "id"], "additionalProperties": false,
-              "properties": {"kind": {"enum": ["sso", "multiuser", "os"]}, "id": {"type": "string"}}},
+              "properties": {"kind": {"enum": ["sso", "multiuser", "cloud", "os"]}, "id": {"type": "string"}}},
     "host": {"type": "object", "required": ["engine"], "additionalProperties": false,
              "properties": {"engine": {"type": "string"}, "policy_fp": {"type": "string"}, "machine": {"type": "string"}}},
     "decision": {"enum": ["allow", "allow_for_session", "deny"]},
-    "decided_by": {"enum": ["auto", "repl", "gui", "bot:line", "bot:telegram", "bot:messenger", "hook", "policy"]},
+    "decided_by": {"enum": ["auto", "repl", "gui", "bot:line", "bot:telegram", "bot:messenger", "hook", "policy", "audit"]},
     "deny_reason": {"type": "string", "maxLength": 256},
+    "action": {"type": "object", "required": ["verb", "target"], "additionalProperties": false,
+               "properties": {"verb": {"enum": ["read", "write", "delete", "send", "execute", "navigate"]},
+                              "target": {"enum": ["paths", "host", "recipients", "command", "unknown"]},
+                              "inside_workspace": {"type": "boolean"}, "external": {"type": "boolean"},
+                              "effect": {"enum": ["allow", "ask", "deny"]}}},
+    "required": {"type": "boolean"},
     "confine": {"type": "object", "required": ["mode", "enforced"], "additionalProperties": false,
                 "properties": {"mode": {"enum": ["workspace", "strict", "off"]}, "enforced": {"type": "boolean"}}},
     "targets": {"type": "array", "items": {"type": "string"}, "maxItems": 64},
@@ -163,8 +173,10 @@ JSON Schema (draft 2020-12):
     "dropped": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}}
   },
   "allOf": [
-    {"if": {"properties": {"event": {"enum": ["tool_call", "tool_denied"]}}},
+    {"if": {"properties": {"event": {"enum": ["tool_intent", "tool_call", "tool_denied"]}}},
      "then": {"required": ["tool_use_id", "tool", "tool_kind", "decision", "decided_by", "input_sha256"]}},
+    {"if": {"properties": {"event": {"const": "tool_intent"}}},
+     "then": {"required": ["intent_id", "action", "required"]}},
     {"if": {"properties": {"event": {"const": "tool_call"}}},
      "then": {"required": ["output_sha256", "is_error", "duration_ms"]}},
     {"if": {"properties": {"event": {"const": "tool_denied"}}},
@@ -172,6 +184,36 @@ JSON Schema (draft 2020-12):
   ]
 }
 ```
+
+## Amendment: intent before acting (ships after v0.159.0)
+
+Added by the action-policy work, additively, so `v` stays `1` and every
+record that was valid before is still valid. A consumer that validates
+strictly against the old schema must pick up the new one, because it
+would reject `tool_intent` lines.
+
+- **`tool_intent`** is written **before** each tool call runs, after the
+  approval gate and the `pre_tool_use` hook. It carries `intent_id`,
+  `action` and `required`. The `tool_call` that follows carries the same
+  `intent_id`. An intent with no `tool_call` is a call that started and
+  never finished.
+- **`policies.audit.require_intent_for`** — a list of `"ask"` and
+  `"irreversible"`; any other value fails the policy load.
+  - `ask`: a call a person approved, or one an `actions` rule marks `ask`.
+  - `irreversible`: verb `delete` or `send`, or a payment tool.
+
+  For those calls the intent is written to every sink at once
+  (`AuditSink::write_now`; the `http` sink posts it immediately instead
+  of batching). If any sink fails, the call is refused and recorded as
+  `tool_denied` with `decided_by: "audit"`. Every other record stays
+  fail-open, as in v1.
+
+  ```json
+  "audit": { "enabled": true, "sinks": [ … ], "require_intent_for": ["ask", "irreversible"] }
+  ```
+- The rule language that produces `action.effect` is
+  [RFC 0002](0002-action-rules.md).
+- Not covered: the gui-shell `tool_invoke` path writes no audit records.
 
 ## Work split
 

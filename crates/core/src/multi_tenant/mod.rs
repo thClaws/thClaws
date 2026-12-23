@@ -38,7 +38,7 @@ pub use metering::{
     ProviderCall, StdoutMeteringSink,
 };
 #[cfg(feature = "gui")]
-pub use registry::{RegistryConfig, UserSession, UserSessionRegistry};
+pub use registry::{MemberApproval, RegistryConfig, UserSession, UserSessionRegistry};
 pub use user_state::{is_in_user_writable, SessionRoots, UserStatePaths};
 
 /// C2: resolve a client-supplied path inside the calling member's own

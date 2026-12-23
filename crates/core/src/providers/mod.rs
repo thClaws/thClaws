@@ -106,6 +106,12 @@ pub enum ProviderKind {
     /// it — a shared default would silently route one account's traffic
     /// into another's workspace.
     Sis,
+    /// SIS Hub Gateway (`gateway.sisthai.com`) — SiS's own OpenAI-compatible
+    /// gateway. One URL for every customer: the `gw_` key decides the
+    /// organisation and which models it may call, so the model list comes
+    /// from the live `/models`. Settings lists it first, and the customer
+    /// only pastes a key. Not to be confused with [`Self::Sis`], an Alibaba workspace.
+    SisHub,
     ZAi,
     LMStudio,
     /// vLLM (`vllm serve`) — the standard self-hosted inference server for
@@ -290,6 +296,7 @@ impl ProviderKind {
         Self::DashScope,
         Self::QwenCloud,
         Self::Sis,
+        Self::SisHub,
         Self::ZAi,
         Self::LMStudio,
         Self::VLlm,
@@ -328,6 +335,7 @@ impl ProviderKind {
             Self::DashScope => "dashscope",
             Self::QwenCloud => "qwen-cloud",
             Self::Sis => "sis",
+            Self::SisHub => "sis-hub",
             Self::ZAi => "zai",
             Self::LMStudio => "lmstudio",
             Self::VLlm => "vllm",
@@ -395,6 +403,9 @@ impl ProviderKind {
             // guaranteed present; this one was verified against a real
             // workspace on 2026-09-10.
             Self::Sis => "sis/qwen3.8-flash",
+            // The cheap model the gateway generally enables; the real list
+            // is per key, read from `/models`.
+            Self::SisHub => "sis-hub/qwen-flash",
             Self::ZAi => "zai/glm-5.2",
             // Most LMStudio installs change models constantly; this is a
             // placeholder that lets the connection establish so the user
@@ -484,6 +495,7 @@ impl ProviderKind {
             Self::DashScope => Some("DASHSCOPE_BASE_URL"),
             Self::QwenCloud => Some("QWENCLOUD_BASE_URL"),
             Self::Sis => Some("SIS_BASE_URL"),
+            Self::SisHub => Some("SIS_HUB_BASE_URL"),
             Self::Ollama => Some("OLLAMA_BASE_URL"),
             Self::OllamaAnthropic => Some("OLLAMA_BASE_URL"),
             Self::ZAi => Some("ZAI_BASE_URL"),
@@ -549,6 +561,7 @@ impl ProviderKind {
                 | Self::LlamaCpp
                 | Self::LiteLlm
                 | Self::OpenAICompat
+                | Self::SisHub
         )
     }
 
@@ -568,6 +581,7 @@ impl ProviderKind {
             Self::DashScope => Some("https://dashscope.aliyuncs.com/compatible-mode/v1"),
             // International / Singapore region of DashScope.
             Self::QwenCloud => Some("https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
+            Self::SisHub => Some("https://gateway.sisthai.com/v1"),
             Self::Ollama => Some("http://localhost:11434"),
             Self::OllamaAnthropic => Some("http://localhost:11434"),
             // Z.ai exposes the Coding Plan at /api/coding/paas/v4. The
@@ -682,6 +696,7 @@ impl ProviderKind {
             Self::DashScope => Some("DASHSCOPE_API_KEY"),
             Self::QwenCloud => Some("QWENCLOUD_API_KEY"),
             Self::Sis => Some("SIS_API_KEY"),
+            Self::SisHub => Some("SIS_HUB_API_KEY"),
             Self::ZAi => Some("ZAI_API_KEY"),
             Self::LMStudio => None, // Local runtime, no auth.
             // Self-hosted; auth only if started with --api-key, which
@@ -794,6 +809,7 @@ impl ProviderKind {
             | Self::DashScope
             | Self::QwenCloud
             | Self::Sis
+            | Self::SisHub
             | Self::ZAi
             | Self::LMStudio
             | Self::VLlm
@@ -887,6 +903,10 @@ impl ProviderKind {
             // `qc/` prefix is stripped before the request reaches the
             // upstream so it sees the bare `qwen-*` id.
             Some(Self::QwenCloud)
+        } else if model.starts_with("sis-hub/") {
+            // SIS Hub Gateway. Ids after the prefix are the gateway's own,
+            // bare (`qwen-flash`) or namespaced (`dashscope/…`).
+            Some(Self::SisHub)
         } else if model.starts_with("sis/") {
             // Alibaba Model Studio workspace endpoint. Models look like
             // `sis/qwen3.8-flash`; the prefix is stripped before the
@@ -1840,6 +1860,7 @@ fn listing_model_prefix(kind: ProviderKind) -> &'static str {
         ProviderKind::LlamaCpp => "llamacpp/",
         ProviderKind::LiteLlm => "litellm/",
         ProviderKind::OpenAICompat => "oai/",
+        ProviderKind::SisHub => "sis-hub/",
         _ => "",
     }
 }
@@ -2013,12 +2034,16 @@ pub async fn build_all_models_payload() -> String {
         ProviderKind::LlamaCpp,
         ProviderKind::LiteLlm,
         ProviderKind::OpenAICompat,
+        ProviderKind::SisHub,
     ];
     let probe_kinds: Vec<ProviderKind> = ENDPOINT_OWNED
         .iter()
         .copied()
         .filter(|k| {
             matches!(k, ProviderKind::Ollama)
+                // A fixed hosted URL: the key, not a base URL, says the
+                // user set it up.
+                || (*k == ProviderKind::SisHub && k.has_key_available())
                 || k.endpoint_env()
                     .and_then(|v| std::env::var(v).ok())
                     .is_some_and(|s| !s.trim().is_empty())
@@ -2782,6 +2807,36 @@ mod tests {
         assert!(
             !ProviderKind::FEATURED_ORDER.contains(&ProviderKind::Sis),
             "SIS must not appear in the Featured order"
+        );
+    }
+
+    #[test]
+    fn sis_hub_is_a_fixed_openai_compatible_endpoint() {
+        assert_eq!(
+            ProviderKind::detect("sis-hub/qwen-flash"),
+            Some(ProviderKind::SisHub)
+        );
+        assert_eq!(
+            ProviderKind::detect("sis-hub/dashscope/text-embedding-v4"),
+            Some(ProviderKind::SisHub)
+        );
+        assert_eq!(
+            ProviderKind::detect("sis/qwen3.8-flash"),
+            Some(ProviderKind::Sis)
+        );
+        assert_eq!(ProviderKind::SisHub.name(), "sis-hub");
+        assert_eq!(ProviderKind::SisHub.api_key_env(), Some("SIS_HUB_API_KEY"));
+        assert_eq!(
+            ProviderKind::SisHub.default_endpoint(),
+            Some("https://gateway.sisthai.com/v1")
+        );
+        // The customer never types an endpoint, and models come from the key.
+        assert!(!ProviderKind::SisHub.endpoint_user_configurable());
+        assert!(ProviderKind::SisHub.lists_from_endpoint());
+        assert_eq!(listing_model_prefix(ProviderKind::SisHub), "sis-hub/");
+        assert_eq!(
+            crate::providers::thclaws_gateway::provider_segment(ProviderKind::SisHub),
+            None
         );
     }
 

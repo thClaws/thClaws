@@ -409,6 +409,8 @@ become enforceable as their respective phase ships:
 | `sso` (OIDC discovery, PKCE, token storage, gateway identity) | 4 | ✅ Shipped (Google smoke verified) | v0.6.0 |
 | `audit` (client-side tool-call records, file + http sinks) | 5 | ✅ Implemented — [RFC 0001](docs/rfc/0001-tool-call-audit.md), [#203](https://github.com/thClaws/thClaws/issues/203) | v0.120.0 |
 | `runtime` (forced permission mode, tool deny-list, Remote + `--serve` switches) | 8 | ✅ Implemented | next release |
+| `actions` (per-call rules: allow / ask / deny by verb and target; routed approvals) | 9 | ✅ Implemented — [RFC 0002](docs/rfc/0002-action-rules.md) | next release |
+| `memory` (auto-learn switch, PII masking before storage, retention ceiling) | 10 | ✅ Implemented | next release |
 
 A policy file with every block present is valid against any v0.5.x+
 build; blocks for unimplemented phases are accepted but inert. Once
@@ -426,10 +428,12 @@ you hear them from us:
 | The plugin allow-list guards installs, not the disk | With `allow_external_mcp: false` stdio MCP servers are refused and HTTP ones must match `allowed_hosts`, but a file copied straight into a skills or plugins folder (by hand or by the agent's `Bash`) still loads. Pair it with `runtime.deny_tools` and egress filtering |
 | `WebFetch` / `WebSearch` are not gateway-routed | They are general web access. Use your network firewall for those |
 | `gateway.fail_closed` is enforced by construction | No code path builds a direct provider while the gateway is active, but there is no separate HTTP-layer guard |
-| Audit sinks are fail-open | An unreachable SIEM never blocks a tool call; drops are counted and shown in `/policy status`. If your posture requires fail-closed auditing, tell us — it is a change request, not a flag |
+| Audit sinks are fail-open by default | An unreachable SIEM never blocks ordinary work; drops are counted and shown in `/policy status`. `audit.require_intent_for` makes the record fail-closed for the calls that matter (approved, deleting, sending, paying): if it cannot be written, that call is refused |
 | No key revocation without a rebuild | If the signing key leaks, the remedy is a new keypair, a new binary and re-signed policies. There is no remote kill switch today |
 | Live IdP coverage is Google Workspace | Okta and Entra ID are supported and unit-tested, with policy templates. Budget one smoke session against your own tenant |
-| Shared-server (multiuser) deployments force auto-approve | One worker serving many users cannot route approval prompts per person. Enable `audit` there |
+| Shared-server (multiuser) deployments auto-approve calls without a rule | The ordinary permission prompt has no single person to ask, so it is forced to auto. `actions` rules still apply: `deny` refuses, and `ask` goes only to the member who started the call. Write an `ask` rule for anything a person must approve, and enable `audit` |
+| Memory masking catches a fixed set of types | Thai ID numbers, phone numbers, vehicle plates and titled names. Untitled names, email and postal addresses are not caught, pages stored before masking was on are not rewritten, and session history keeps the plaintext until deleted |
+| Action rules read only what they can resolve | Bash's `external` is always unknown, and a rule on a mail tool does not see `mail` / `sendmail` run from Bash. Unknown facts make `ask` and `deny` rules match, never `allow` rules. See [RFC 0002](docs/rfc/0002-action-rules.md#known-gaps) |
 
 ---
 
@@ -448,6 +452,8 @@ are the two that change the risk picture.
 | `sso` | Who is allowed to use it? | You have an IdP and want joiner/leaver to apply |
 | `audit` | What happened? | Compliance wants evidence, or you run multiuser |
 | `runtime` | What may happen at all? | You need "cannot", not "was logged" |
+| `actions` | What may a tool do, to what, and who approves? | A tool is useful but some uses of it are risky |
+| `memory` | What may the agent keep about people, and for how long? | Personal data passes through chat (PDPA, GDPR, data-subject requests) |
 
 `audit` answers *what happened*; `runtime` decides *what may happen*.
 Auditors ask for the first, security architects for the second.
@@ -579,6 +585,93 @@ the session JSONL. Design and record schema:
   show in `/policy status` and in the `session_end` record.
 - `enabled: true` with an empty `sinks` list refuses to start, like an
   enabled gateway with no URL.
+- A `tool_intent` record is written **before** each call runs, and the
+  call's `tool_call` carries the same `intent_id`, so a call that
+  started and never finished is visible. `require_intent_for: ["ask",
+  "irreversible"]` makes that write fail-closed for approved calls and
+  for deletes, sends and payments; everything else stays fail-open.
+
+### Action rules
+
+`runtime.deny_tools` switches a tool off; `policies.actions` decides
+per call. Each call is reduced to a verb (`read`, `write`, `delete`,
+`send`, `execute`, `navigate`) and a target (paths inside or outside the
+workspace, a host, mail recipients inside or outside `org_domains`, a
+Bash command), and the first matching rule says `allow`, `ask` or
+`deny`:
+
+```json
+"actions": {
+  "enabled": true,
+  "org_domains": ["acme.example"],
+  "rules": [
+    { "tool": "gmail__*", "verb": "send", "external": true, "effect": "ask",
+      "reason": "Mail outside ACME needs your approval" },
+    { "tool": "Bash", "verb": "delete", "inside_workspace": false, "effect": "deny" }
+  ],
+  "default": "allow"
+}
+```
+
+- `ask` asks a person to approve that one call (10 minutes by default,
+  then refused). On a shared server it asks only the member who started
+  the call.
+- `deny` refuses before the call runs; the model is told the refusal is
+  final and not to hand the user a way around it.
+- A fact the engine cannot resolve never satisfies an `allow` rule.
+- Teams and individuals can add **unsigned** rules in
+  `.thclaws/action-rules.json` (workspace) and
+  `~/.config/thclaws/action-rules.json` (personal, also on builds with
+  no policy). They can only tighten: the strictest of org, workspace and
+  personal wins, and an unsigned `allow` never lifts an org `ask` or
+  `deny`.
+
+Full design: [RFC 0002](docs/rfc/0002-action-rules.md).
+
+### Memory and knowledge
+
+An agent draws on two stores, and they get different controls.
+**Organisation knowledge** is documents uploaded to a shared knowledge
+base; **memory** is what the agent noted from its own sessions (the
+auto-learn KMS and `MemoryWrite`). The prompt keeps them apart: knowledge
+is cited by file and page, memory as `(from memory: <kms>/<page>)`.
+
+`policies.memory` decides what the agent may keep about people:
+
+```json
+"memory": {
+  "enabled": true,
+  "auto_learn": "allow",
+  "redact_pii": true,
+  "retention_days": 180
+}
+```
+
+- `auto_learn: "deny"` switches session filing off, whatever settings say.
+- `redact_pii` forces masking before anything is written to memory
+  (`true`) or forces it off (`false`); omitted, it follows the
+  `sensitive` setting. Thai ID numbers, phone numbers, vehicle plates and
+  names after a formal title are stored as their type
+  (`[เลขบัตรประชาชน]`, `[เบอร์โทร]`, …), with no map back.
+- `retention_days` is a ceiling on every KMS. Expired pages go to the
+  KMS trash and are destroyed after 30 days. `/kms retention <name>`
+  shows and sets a KMS's own value.
+- `/kms forget <term>` lists every page and source that mentions a name,
+  ID or phone number; `--yes` moves them to the trash, `--purge` destroys
+  them. The audit log records a count and the term's sha256, never the
+  term. Session history is not touched: delete sessions separately when
+  answering a data-subject request.
+
+On knowledge retrieval (cloud stacks), the engine also:
+- searches with **the asker's rights**: a member of a shared workspace
+  gets their own, verified by a signature the control plane makes, and
+  chat-app users get only what the owner opened to their bots;
+- shows a chip per cited document under the answer, and a note when an
+  answer that read documents cites none;
+- logs who read which document (no question, no text);
+- fences retrieved text as data, and flags passages that try to instruct
+  the model ("⚠ เอกสารมีข้อความที่สั่งงาน AI: <file>"). The flag is a
+  heuristic and blocks nothing; keep `actions` rules on risky tools.
 
 ### Verification checklist
 

@@ -139,6 +139,37 @@ impl LineEnvelopeSink for SessionSink {
                 // its outbound `send_reply` confirmation also gets
                 // spawned to keep `on_envelope` non-blocking.
 
+                // dev-plan/78 C3b: "done" while the agent waits on a
+                // browser hand-off gives control back to it.
+                if crate::browser_handoff::is_pending()
+                    && crate::browser_handoff::is_done_text(&text)
+                    && crate::browser_handoff::hand_back(&text)
+                {
+                    let client = self.client.clone();
+                    let request_id = request_id.clone();
+                    tokio::spawn(async move {
+                        let _ = client
+                            .send_reply(&request_id, "✅ ส่งคืนให้ agent แล้ว".to_string())
+                            .await;
+                    });
+                    return;
+                }
+
+                // dev-plan/78 C5: "ส่ง" / "ไม่ส่ง" decides a mail draft
+                // that waits for the owner. The api sends it, to the
+                // original sender only.
+                if let Some(p) = mail_decision(&self.workspace, &text) {
+                    let (decision, pend) = p;
+                    let client = self.client.clone();
+                    let request_id = request_id.clone();
+                    let workspace = self.workspace.clone();
+                    tokio::spawn(async move {
+                        let msg = decide_mail(&workspace, decision, pend).await;
+                        let _ = client.send_reply(&request_id, msg).await;
+                    });
+                    return;
+                }
+
                 if let Some(approver) = &self.approver {
                     if approver.has_pending() {
                         match approver.record_decision_from_text(&text) {
@@ -255,5 +286,59 @@ impl LineEnvelopeSink for SessionSink {
                 });
             }
         }
+    }
+}
+
+/// A LINE text that decides a waiting mail draft, with the draft it names.
+/// A decision word with nothing waiting, or a code that names no draft, is
+/// not ours and goes to the agent as a normal message.
+fn mail_decision(
+    workspace: &std::path::Path,
+    text: &str,
+) -> Option<(
+    crate::email::Decision,
+    Result<crate::email::Pending, String>,
+)> {
+    let (decision, code) = crate::email::parse_decision(text)?;
+    let list = crate::email::pending(workspace);
+    if list.is_empty() {
+        return None;
+    }
+    if let Some(c) = &code {
+        if !list.iter().any(|p| &p.code == c) {
+            return None;
+        }
+    }
+    Some((
+        decision,
+        crate::email::pick(&list, code.as_deref()).cloned(),
+    ))
+}
+
+async fn decide_mail(
+    workspace: &std::path::Path,
+    decision: crate::email::Decision,
+    pend: Result<crate::email::Pending, String>,
+) -> String {
+    let p = match pend {
+        Ok(p) => p,
+        Err(why) => return why,
+    };
+    let (action, done) = match decision {
+        crate::email::Decision::Send => ("send", format!("✅ ส่งคำตอบถึง {} แล้ว", p.from)),
+        crate::email::Decision::Discard => ("discard", format!("🗑️ ยกเลิกร่างตอบ {} แล้ว", p.from)),
+    };
+    match crate::email::api_call(&p.mail_id, action, serde_json::json!({})).await {
+        Ok(()) => {
+            let _ = crate::email::remove_pending(workspace, &p.mail_id);
+            done
+        }
+        // Already sent or discarded from the dashboard: forget it here too,
+        // or every later "ส่ง" on LINE keeps landing on this dead draft.
+        Err(e) if e.to_string().contains(": 409 ") => {
+            let _ = crate::email::remove_pending(workspace, &p.mail_id);
+            format!("ร่างตอบ {} ถูกส่งหรือยกเลิกจากหน้าเว็บไปแล้ว", p.from)
+        }
+        Err(e) => format!("⚠️ ทำไม่สำเร็จ: {e}"),
     }
 }
