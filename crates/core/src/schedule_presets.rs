@@ -199,6 +199,7 @@ pub fn add_from_preset_with_store(
         watch_workspace: false,
         last_run: None,
         last_exit: None,
+        deliver: Vec::new(),
     };
     let mut store = match store_path {
         Some(p) => ScheduleStore::load_from(p)?,

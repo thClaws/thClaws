@@ -16,8 +16,11 @@ import logoLight from "../assets/thClaws-logo-light.png";
 import { WorkflowReviewBubble } from "./WorkflowReviewBubble";
 import { SlashCommandPopup } from "./SlashCommandPopup";
 import { filterCommands, type SlashCommandInfo } from "./slashCommands";
+import { PromptPicker } from "./PromptPicker";
 import { McpAppIframe } from "./McpAppIframe";
 import { matchQueuedInjections } from "./injectionQueue";
+import { KnowledgeCiteRow } from "./KnowledgeCiteRow";
+import { parseKnowledgeSources, type KnowledgeSource } from "./knowledgeCites";
 
 type ChatMessage = {
   role: "user" | "assistant" | "tool" | "system" | "error" | "workflow_review";
@@ -53,6 +56,8 @@ type ChatMessage = {
   /// when the matching `chat_tool_result` arrives. Drives the leading
   /// glyph (▸ vs ✓) without changing the bubble's identity.
   toolDone?: boolean;
+  /// The tool failed or was refused (permission, org policy): ✗, not ✓.
+  toolError?: boolean;
   /// Unmangled tool name (e.g. "TodoWrite", "Bash") for tool-specific
   /// rendering. `toolName` above is the formatted label that includes
   /// arguments; this is the bare tool identifier used to route to a
@@ -69,6 +74,8 @@ type ChatMessage = {
   /// next to the ✓ glyph so the user sees the source even if the
   /// model paraphrased it away from its summary.
   toolSource?: string;
+  /// dev-plan/77 B2: organisation documents this knowledge-tool call read.
+  knowledgeSources?: KnowledgeSource[];
   /// MCP-Apps widget the bubble should embed inline below the tool
   /// label (e.g. pinn.ai's image viewer). Populated from the
   /// `ui_resource` field on `chat_tool_result` when the upstream MCP
@@ -733,7 +740,18 @@ export function ChatView({ active, modalOpen }: Props) {
             return name.length > 0 ? name : undefined;
           })();
           setMessages((prev) => {
+            // Results arrive in call order, so the oldest pending call of
+            // this turn with the same tool name is the one that finished.
+            // Matching the newest pending call put a second result (and its
+            // ✗) on the wrong row whenever one turn made several calls.
+            const pending: number[] = [];
             for (let i = prev.length - 1; i >= 0; i--) {
+              if (prev[i].role === "user") break;
+              if (prev[i].role === "tool" && !prev[i].toolDone) pending.unshift(i);
+            }
+            const target =
+              pending.find((i) => prev[i].toolKind === msg.name) ?? pending[0];
+            for (let i = target ?? prev.length - 1; i >= 0; i--) {
               const candidate = prev[i];
               if (candidate.role === "tool" && !candidate.toolDone) {
                 return [
@@ -741,6 +759,7 @@ export function ChatView({ active, modalOpen }: Props) {
                   {
                     ...candidate,
                     toolDone: true,
+                    toolError: msg.is_error === true,
                     content: ui ? output : candidate.content,
                     uiResource: ui
                       ? {
@@ -752,6 +771,9 @@ export function ChatView({ active, modalOpen }: Props) {
                         }
                       : undefined,
                     toolSource,
+                    knowledgeSources: msg.is_error
+                      ? undefined
+                      : parseKnowledgeSources(candidate.toolKind, output),
                   },
                   ...prev.slice(i + 1),
                 ];
@@ -913,6 +935,7 @@ export function ChatView({ active, modalOpen }: Props) {
                 role: string;
                 content: string;
                 thinking?: string;
+                output?: string;
               }[];
               // Compare on SPOKEN text only. The live view carries shapes
               // the store never sees — a thinking-only assistant bubble,
@@ -947,11 +970,15 @@ export function ChatView({ active, modalOpen }: Props) {
                 // with the ✓ glyph rather than the running ▸.
                 // Backend sends the bare tool name as `content`.
                 if (role === "tool") {
+                  const sources = m.output
+                    ? parseKnowledgeSources(m.content, m.output)
+                    : [];
                   return {
                     role,
                     content: m.content,
                     toolName: m.content,
                     toolDone: true,
+                    ...(sources.length ? { knowledgeSources: sources } : {}),
                   } satisfies ChatMessage;
                 }
                 // Reasoning is persisted with the turn, so a reloaded
@@ -1378,7 +1405,7 @@ export function ChatView({ active, modalOpen }: Props) {
           );
         }
         if (msg.role === "tool") {
-          const glyph = msg.toolDone ? "✓" : "▸";
+          const glyph = msg.toolError ? "✗" : msg.toolDone ? "✓" : "▸";
           const copied = copiedMessageIndex === i;
           // MCP-Apps tools widen the bubble so the embedded iframe
           // gets meaningful width. Plain tools keep the thin
@@ -1415,7 +1442,14 @@ export function ChatView({ active, modalOpen }: Props) {
               >
                 <div className="inline-flex items-center gap-1 text-xs">
                   <span className="truncate">
-                    {glyph} {msg.toolName ?? msg.content}
+                    {msg.toolError ? (
+                      <span style={{ color: "var(--danger, #e5534b)" }}>
+                        {glyph}
+                      </span>
+                    ) : (
+                      glyph
+                    )}{" "}
+                    {msg.toolName ?? msg.content}
                     {msg.toolSource && msg.toolDone && (
                       <span style={{ opacity: 0.7 }}>
                         {" "}
@@ -1665,6 +1699,11 @@ export function ChatView({ active, modalOpen }: Props) {
                   >
                     {wrapBareJsonBlocks(stripThinkBlocks(msg.content))}
                   </ReactMarkdown>
+                  <KnowledgeCiteRow
+                    messages={messages}
+                    index={i}
+                    settled={!(streaming && i === messages.length - 1)}
+                  />
                 </div>
               ) : isError ? (
                 <span>
@@ -1986,6 +2025,13 @@ export function ChatView({ active, modalOpen }: Props) {
               </button>
             </>
           )}
+          <PromptPicker
+            disabled={inputDisabled}
+            onInsert={(text) => {
+              setInput((cur) => (cur.trim() ? `${cur.trimEnd()}\n${text}` : text));
+              inputRef.current?.focus();
+            }}
+          />
           {voice.available && (
             <>
               {voice.asrUp && (

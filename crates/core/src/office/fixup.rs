@@ -19,6 +19,10 @@ use std::path::Path;
 pub struct FixupOptions {
     pub font: String,
     pub leading_pct: u32,
+    /// docx: justified paragraphs that contain Thai become Word's
+    /// "Thai distributed" (`w:jc="thaiDistribute"`), the alignment of Thai
+    /// official letters. Off by default: it changes how the text looks.
+    pub thai_distribute: bool,
 }
 
 impl Default for FixupOptions {
@@ -26,6 +30,7 @@ impl Default for FixupOptions {
         Self {
             font: "Sarabun".into(),
             leading_pct: 125,
+            thai_distribute: false,
         }
     }
 }
@@ -78,7 +83,8 @@ pub fn fixup_file(path: &Path, opts: &FixupOptions) -> Result<bool> {
             Box::new(move |b, n| Ok(p.fix(b, n)))
         }
         Kind::Docx => {
-            let d = Docx::new(opts.leading_pct);
+            let mut d = Docx::new(opts.leading_pct);
+            d.thai_distribute = opts.thai_distribute;
             Box::new(move |b, n| Ok(d.fix(b, n)))
         }
     };
@@ -343,6 +349,9 @@ struct Docx {
     tail: Regex,
     tbl: Regex,
     tbl_after: Regex,
+    para: Regex,
+    justify: Regex,
+    thai_distribute: bool,
 }
 
 impl Docx {
@@ -361,6 +370,9 @@ impl Docx {
             tail: Regex::new(r"<w:(?:eastAsianLayout|specVanish|oMath|rPrChange)\b").unwrap(),
             tbl: Regex::new(r"(?s)<w:tblPr/>|<w:tblPr>(.*?)</w:tblPr>").unwrap(),
             tbl_after: Regex::new(r"<w:(?:tblLook|tblCaption|tblDescription)\b").unwrap(),
+            para: Regex::new(r"(?s)<w:p(?: [^>]*)?>.*?</w:p>").unwrap(),
+            justify: Regex::new(r#"<w:jc w:val="both"\s*/>"#).unwrap(),
+            thai_distribute: false,
         }
     }
 
@@ -422,6 +434,23 @@ impl Docx {
             .into_owned()
     }
 
+    fn thai_justify(&self, b: &[u8]) -> Vec<u8> {
+        if !self.thai_distribute {
+            return b.to_vec();
+        }
+        self.para
+            .replace_all(b, |c: &Captures| {
+                let p = &c[0];
+                if !has_thai(p) {
+                    return p.to_vec();
+                }
+                self.justify
+                    .replace_all(p, &br#"<w:jc w:val="thaiDistribute"/>"#[..])
+                    .into_owned()
+            })
+            .into_owned()
+    }
+
     fn is_thai(&self, rpr: &[u8]) -> bool {
         contains(rpr, b"<w:cs/>")
             && contains(rpr, br#"w:bidi="th-TH""#)
@@ -451,7 +480,7 @@ impl Docx {
             || (name.starts_with("word/header") || name.starts_with("word/footer"))
                 && name.ends_with(".xml");
         if story && name != "word/document.xml" {
-            return self.cell_margins(&self.thai_runs(b));
+            return self.thai_justify(&self.cell_margins(&self.thai_runs(b)));
         }
         if name == "word/styles.xml" || name == "word/document.xml" {
             // multiple-line spacing (lineRule auto, 240 = single); exact/atLeast spacing is left alone
@@ -462,7 +491,7 @@ impl Docx {
             if name == "word/styles.xml" {
                 b = self.default_spacing(&b);
             } else {
-                b = self.cell_margins(&self.thai_runs(&b));
+                b = self.thai_justify(&self.cell_margins(&self.thai_runs(&b)));
             }
             return b;
         }
@@ -720,6 +749,21 @@ mod tests {
             r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Sarabun" w:cs="Sarabun" w:hint="cs"/><w:sz w:val="32"/><w:cs/><w:lang w:val="th-TH" w:bidi="th-TH"/></w:rPr><w:t>ทดสอบ AI</w:t></w:r><w:r><w:t>Hello</w:t></w:r><w:r w:rsidR="1"><w:rPr><w:rFonts w:hint="cs"/><w:cs/><w:lang w:val="th-TH" w:bidi="th-TH"/></w:rPr><w:t>ไทย</w:t></w:r></w:p>"#
         );
         assert_eq!(d.thai_runs(out.as_bytes()), out.as_bytes(), "idempotent");
+    }
+
+    #[test]
+    fn docx_thai_distribute_only_when_asked_and_only_thai() {
+        let mut d = Docx::new(125);
+        let x = r#"<w:p><w:pPr><w:jc w:val="both"/></w:pPr><w:r><w:t>เรียน ผู้อำนวยการ</w:t></w:r></w:p><w:p w:rsidR="1"><w:pPr><w:jc w:val="both"/></w:pPr><w:r><w:t>Dear Sir</w:t></w:r></w:p><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>บันทึกข้อความ</w:t></w:r></w:p>"#
+            .as_bytes();
+        assert_eq!(d.thai_justify(x), x, "off by default");
+        d.thai_distribute = true;
+        let out = String::from_utf8(d.thai_justify(x)).unwrap();
+        assert_eq!(
+            out,
+            r#"<w:p><w:pPr><w:jc w:val="thaiDistribute"/></w:pPr><w:r><w:t>เรียน ผู้อำนวยการ</w:t></w:r></w:p><w:p w:rsidR="1"><w:pPr><w:jc w:val="both"/></w:pPr><w:r><w:t>Dear Sir</w:t></w:r></w:p><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>บันทึกข้อความ</w:t></w:r></w:p>"#
+        );
+        assert_eq!(d.thai_justify(out.as_bytes()), out.as_bytes(), "idempotent");
     }
 
     #[test]

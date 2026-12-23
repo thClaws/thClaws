@@ -70,6 +70,7 @@ pub fn render_chat_dispatches(ev: &ViewEvent) -> Vec<String> {
         ViewEvent::ToolCallResult {
             name,
             output,
+            is_error,
             ui_resource,
         } => {
             let mut env = serde_json::json!({
@@ -77,6 +78,9 @@ pub fn render_chat_dispatches(ev: &ViewEvent) -> Vec<String> {
                 "name": name,
                 "output": strip_ansi(output),
             });
+            if *is_error {
+                env["is_error"] = serde_json::json!(true);
+            }
             if let Some(ui) = ui_resource {
                 env["ui_resource"] = serde_json::json!({
                     "uri": ui.uri,
@@ -148,6 +152,9 @@ pub fn render_chat_dispatches(ev: &ViewEvent) -> Vec<String> {
                     });
                     if let Some(t) = &m.thinking {
                         row["thinking"] = serde_json::json!(strip_ansi(t));
+                    }
+                    if let Some(o) = &m.output {
+                        row["output"] = serde_json::json!(strip_ansi(o));
                     }
                     row
                 })
@@ -561,8 +568,15 @@ pub fn render_terminal_ansi(state: &mut TerminalRenderState, ev: &ViewEvent) -> 
             state.pending_newline_after_tool = false;
             return Some(format!("\r\n\x1b[2m[tool: {label}]\x1b[0m"));
         }
-        ViewEvent::ToolCallResult { output, .. } => {
+        ViewEvent::ToolCallResult {
+            output, is_error, ..
+        } => {
             state.last_was_thinking = false;
+            let mark = if *is_error {
+                "\x1b[31m✗"
+            } else {
+                "\x1b[32m✓"
+            };
             let duration_suffix = state
                 .last_tool_started_at
                 .take()
@@ -582,12 +596,12 @@ pub fn render_terminal_ansi(state: &mut TerminalRenderState, ev: &ViewEvent) -> 
                 let label = state.last_tool_label.clone().unwrap_or_default();
                 let count = state.last_tool_count;
                 return Some(format!(
-                    "\r\x1b[2K\x1b[2m[tool: {label}]\x1b[0m \x1b[32m✓{duration_suffix}\x1b[0m{src_suffix} \x1b[2m×{count}\x1b[0m"
+                    "\r\x1b[2K\x1b[2m[tool: {label}]\x1b[0m {mark}{duration_suffix}\x1b[0m{src_suffix} \x1b[2m×{count}\x1b[0m"
                 ));
             }
             state.last_tool_count = 1;
             state.pending_newline_after_tool = true;
-            return Some(format!(" \x1b[32m✓{duration_suffix}\x1b[0m{src_suffix}"));
+            return Some(format!(" {mark}{duration_suffix}\x1b[0m{src_suffix}"));
         }
         _ => {}
     }
@@ -925,21 +939,25 @@ mod chat_render_tests {
                 role: "user".into(),
                 content: "first prompt".into(),
                 thinking: None,
+                output: None,
             },
             DisplayMessage {
                 role: "assistant".into(),
                 content: "ok".into(),
                 thinking: None,
+                output: None,
             },
             DisplayMessage {
                 role: "tool".into(),
                 content: "Bash".into(),
                 thinking: None,
+                output: None,
             },
             DisplayMessage {
                 role: "user".into(),
                 content: "follow-up".into(),
                 thinking: None,
+                output: None,
             },
         ];
         let out = render_terminal_ansi(&mut state, &ViewEvent::HistoryReplaced(msgs))
@@ -969,11 +987,13 @@ mod chat_render_tests {
                 role: "user".into(),
                 content: "research \x1b[1mGPUs\x1b[0m".into(),
                 thinking: None,
+                output: None,
             },
             DisplayMessage {
                 role: "assistant".into(),
                 content: "done".into(),
                 thinking: None,
+                output: None,
             },
         ];
         let out = render_gui_shell_dispatch(&ViewEvent::HistoryReplaced(msgs))

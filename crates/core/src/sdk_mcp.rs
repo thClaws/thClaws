@@ -56,6 +56,7 @@ const EXCLUDED_TOOLS: &[&str] = &[
     "TeamTaskList",
     "TeamTaskClaim",
     "TeamTaskComplete",
+    "TeamTaskReview",
     "TeamMerge",
     "Skill",
     "AskUserQuestion",

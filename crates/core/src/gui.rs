@@ -1005,6 +1005,14 @@ fn run_gui_inner(
     // subscribes — harmless.
     let (ask_broadcast, _) = tokio::sync::broadcast::channel::<String>(16);
     let ask_broadcast_for_fwd = ask_broadcast.clone();
+    {
+        let b = ask_broadcast.clone();
+        let p = proxy.clone();
+        crate::browser_handoff::add_frame_sink(move |f| {
+            let _ = b.send(f.clone());
+            let _ = p.send_event(UserEvent::Dispatch(f));
+        });
+    }
 
     if let Some(serve_config) = serve {
         let approver_for_serve = approver.clone();
@@ -2236,6 +2244,7 @@ mod tool_coalesce_tests {
         ViewEvent::ToolCallResult {
             name: "Ls".to_string(),
             output: String::new(),
+            is_error: false,
             ui_resource: None,
         }
     }

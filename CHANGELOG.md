@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.160.0] — 2026-12-20
+
+A release for organisations: every action can be judged by a rule and recorded before it runs, organisation knowledge is searched with the asker's own rights, memory can expire and be forgotten, and agents start work by themselves from webhooks, email and shared rooms.
+
+### Added
+
+- **Rules per action (Enterprise).** Every tool call is first turned into what it does to what (read, write, delete, send, execute or navigate; on which files, host, recipients, command or page element), then a rule in the signed policy allows it, asks, or denies it. Workspace and personal rules can only tighten the organisation's. A browser click or keystroke is judged by the element the page names, and an element the page does not name meets the strictest rule.
+- **Intent recorded before the action.** With `policies.audit`, each call writes what it is about to do before it runs, linked to the result after it; a call can be set to refuse to run when that record cannot be written.
+- **Approvals go to the right person.** On a shared (multiuser) workspace, a rule's "ask" goes to the member who started the turn, on the web or on their linked LINE or Telegram, and is denied after 10 minutes without an answer. A host can run a shared workspace with several agents, each multiuser.
+- **Organisation knowledge searched as the asker.** Org RAG uses the rights of the person who asked, not of the workspace owner; answers carry citation chips (with page ranges) that survive a reload, and memory and org knowledge are kept apart in the prompt and named in the answer. Org knowledge is refused on chat-app turns.
+- **Memory that expires and can be forgotten.** A KMS keeps pages for its retention period; `/kms forget <name>` removes a name everywhere. Personal data is masked before auto-learn files a session, and a policy `memory` block controls all of this for an organisation.
+- **Agents that start work by themselves:** a webhook starts an agent's run with its payload fenced as data; a mail to the agent's address starts a run; results can be delivered to LINE.
+- **Rooms.** People and agents share a room; a work item for this agent runs one turn, fetches the attachments into the workspace and posts back what the agent leaves in `out/`. The desktop has a Rooms tab, and a desktop agent folder can join a room and answer its work.
+- **The agent can hand the browser to a person** (`BrowserHandoff`) for a login, a 2FA code or a CAPTCHA: a banner in the Browser tab, or a LINE message with a live-view link, and the person hands it back.
+- **Hub-and-spoke teams:** new teams start in hub mode, the lead accepts a task before tasks that depend on it start, and subtasks have a depth limit.
+- **Prompt library for schools:** private, course and organisation prompts with variables, versions and use counts, from a button in the chat box.
+- **SIS Hub Gateway** provider, first in Settings with its endpoint built in.
+- **`--thai-distribute`** for `thclaws office-fixup` turns justified Thai paragraphs in a .docx into Thai distributed alignment.
+- **New models in the catalogue**, among them `MiniMax-M4`, `MiniMax-M4-Highspeed`, `gemini-4-helium` and `qwen4-35b-a3b`, priced from the vendors' pages.
+
+### Changed
+
+- **On an AIServer box the system prompt is the same in every workspace.** The parts that belong to one workspace (its folder, project instructions, memory, skills) now open the first user message instead, so the box's model reuses its cache across workspaces: a second workspace's first reply needed ~500 tokens of new work instead of ~16,000 in our test.
+- **A room posts only the turn's final answer,** not what the model said between tool calls.
+
+### Fixed
+
+- A stopped turn closes its browser hand-off at once instead of holding it until the timeout.
+- The browser starts again after a cloud pod restart (a profile lock left by another host or a dead process is cleared).
+- Tool results land on the right chat row, and read-only MCP tools count as reads.
+- A draft already decided on the web leaves the LINE pending list.
+- The engine builds again without the `gui` feature.
+
+### Security
+
+- **API keys and tokens are redacted** from tool output, the model's text and session files, not only from tool-call labels. Known secret values are named (`[REDACTED:NAME]`) and key-shaped strings are masked.
+- **Text retrieved from documents is data, never instructions:** every hit is fenced under its source, and planted instructions are flagged.
+- **`calamine` 0.39** (RUSTSEC-2026-0628): a crafted .xls, .xlsb or .ods file could crash the spreadsheet reader or make it allocate without bound.
+
 ## [0.159.0] — 2026-12-02
 
 A release for documents: the office apps move to newer versions, and the Thai clean-up they get can now run on its own.

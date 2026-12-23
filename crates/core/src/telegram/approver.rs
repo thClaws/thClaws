@@ -269,6 +269,24 @@ impl ApprovalSink for TelegramApprover {
         "bot:telegram"
     }
 
+    fn can_ask_a_person(&self) -> bool {
+        true
+    }
+
+    /// The chat user is the person: the bot's own prompt and timeout apply,
+    /// and an "always" answer counts for this one call only.
+    async fn approve_required(
+        &self,
+        req: &ApprovalRequest,
+        _reason: &str,
+        _timeout: std::time::Duration,
+    ) -> ApprovalDecision {
+        match self.approve(req).await {
+            ApprovalDecision::Deny => ApprovalDecision::Deny,
+            _ => ApprovalDecision::Allow,
+        }
+    }
+
     async fn approve(&self, req: &ApprovalRequest) -> ApprovalDecision {
         let request_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();

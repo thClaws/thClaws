@@ -53,9 +53,44 @@ pub fn attach_member(rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
     crate::gateway_turn::tag(rb)
 }
 
+/// dev-plan/77: the latest API-signed claim each member arrived with
+/// (`X-Thclaws-User-Ts` + `-Sig`), kept so their `/rag` calls can carry it
+/// to the gateway as proof of who is asking. A member can only ever hold
+/// their own: the signing key never leaves the API.
+fn claims() -> &'static std::sync::Mutex<std::collections::HashMap<String, (u64, String)>> {
+    static CLAIMS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, (u64, String)>>,
+    > = std::sync::OnceLock::new();
+    CLAIMS.get_or_init(Default::default)
+}
+
+pub fn record_claim(member_id: &str, ts: u64, sig_hex: &str) {
+    let mut g = claims().lock().unwrap_or_else(|e| e.into_inner());
+    if g.get(member_id).is_none_or(|(old, _)| *old <= ts) {
+        g.insert(member_id.to_string(), (ts, sig_hex.to_string()));
+    }
+}
+
+pub fn claim_for(member_id: &str) -> Option<(u64, String)> {
+    claims()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(member_id)
+        .cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_members_latest_signed_claim_is_kept() {
+        record_claim("m77-claim", 100, "aa");
+        record_claim("m77-claim", 300, "cc");
+        record_claim("m77-claim", 200, "bb");
+        assert_eq!(claim_for("m77-claim"), Some((300, "cc".into())));
+        assert_eq!(claim_for("m77-nobody"), None);
+    }
 
     #[tokio::test]
     async fn scoped_member_is_visible_and_isolated() {

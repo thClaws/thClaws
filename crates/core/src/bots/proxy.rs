@@ -28,7 +28,34 @@ const CLOSE_INTERNAL: u16 = 1011;
 
 /// `origin` is the browser's, carried to the agent so it can tell a browser
 /// tab from a bare client (see `server::browser_client`).
-pub async fn relay(browser: WebSocket, bot: Arc<Bot>, origin: Option<axum::http::HeaderValue>) {
+/// The member identity a shared host passes on to its agent (dev-plan/76
+/// phase 3b). The agent verifies it again; the host has already.
+pub const IDENTITY_HEADERS: &[&str] = &[
+    "x-thclaws-user",
+    "x-thclaws-user-ts",
+    "x-thclaws-user-proof",
+    "x-thclaws-user-sig",
+    "x-thclaws-user-name",
+];
+
+pub fn identity_of(headers: &axum::http::HeaderMap) -> Vec<(&'static str, String)> {
+    IDENTITY_HEADERS
+        .iter()
+        .filter_map(|n| {
+            headers
+                .get(*n)
+                .and_then(|v| v.to_str().ok())
+                .map(|v| (*n, v.to_string()))
+        })
+        .collect()
+}
+
+pub async fn relay(
+    browser: WebSocket,
+    bot: Arc<Bot>,
+    origin: Option<axum::http::HeaderValue>,
+    identity: Vec<(&'static str, String)>,
+) {
     let (addr, token) = match bot.wait_ready(CONNECT_TIMEOUT).await {
         Ok(v) => v,
         Err(e) => {
@@ -62,6 +89,11 @@ pub async fn relay(browser: WebSocket, bot: Arc<Bot>, origin: Option<axum::http:
     if origin.is_some_and(|o| o.as_bytes() != b"null") {
         if let Ok(v) = format!("http://{addr}").parse() {
             req.headers_mut().insert(axum::http::header::ORIGIN, v);
+        }
+    }
+    for (name, value) in identity {
+        if let Ok(v) = value.parse() {
+            req.headers_mut().insert(name, v);
         }
     }
 
@@ -193,7 +225,7 @@ mod tests {
             "/ws",
             get(move |ws: WebSocketUpgrade| {
                 let bot = bot.clone();
-                async move { ws.on_upgrade(move |sock| relay(sock, bot, None)) }
+                async move { ws.on_upgrade(move |sock| relay(sock, bot, None, Vec::new())) }
             }),
         ))
         .await

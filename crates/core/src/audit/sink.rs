@@ -4,6 +4,11 @@
 pub trait AuditSink: Send + Sync {
     fn name(&self) -> &'static str;
     fn write(&self, line: &str) -> Result<(), String>;
+    /// Write and confirm the record has left the process (a required
+    /// `tool_intent`). A buffering sink must deliver before resolving.
+    fn write_now(&self, line: &str) -> futures::future::BoxFuture<'static, Result<(), String>> {
+        Box::pin(std::future::ready(self.write(line)))
+    }
     /// Push any buffered records now (process exit, session end).
     fn flush(&self) {}
     /// Records lost inside the sink after `write` accepted them (e.g. a

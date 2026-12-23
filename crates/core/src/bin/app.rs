@@ -732,6 +732,10 @@ enum ScheduleCmd {
         /// scheduler ignores this flag.
         #[arg(long)]
         watch: bool,
+        /// Also send the result here (repeatable): `line` = the owner bound
+        /// through `/line`. The result file is always written.
+        #[arg(long, value_name = "TARGET")]
+        deliver: Vec<String>,
     },
     /// List all schedules.
     List,
@@ -1240,7 +1244,12 @@ async fn main() {
     // host used to skip it and leave it to its agents, whose HOME is their own
     // folder; nothing then read the user's schedules at all.
     let supervised_child = std::env::var("THCLAWS_SUPERVISED").ok().as_deref() == Some("1");
-    if schedule::in_process_scheduler_wanted(cli.print, cli.no_scheduler, supervised_child) {
+    if cli.multi_tenant {
+        schedule::mark_shared_workspace();
+    }
+    if !cli.multi_tenant
+        && schedule::in_process_scheduler_wanted(cli.print, cli.no_scheduler, supervised_child)
+    {
         match std::env::current_exe() {
             Ok(binary) => {
                 schedule::spawn_scheduler_task(binary);
@@ -1302,17 +1311,13 @@ async fn main() {
             // need no change at all: a migrated workspace becomes a host on
             // its next start, on desktop and in a pod alike.
             if cli.supervisor || workspace_is_v3() {
-                // A host has no per-user sessions to route; a multiuser pod
-                // is a v2 shape. Refuse rather than silently drop the flag.
-                if cli.multi_tenant {
-                    eprintln!(
-                        "\x1b[31m--multiuser cannot be combined with a workspace that holds more than one agent\x1b[0m"
-                    );
-                    std::process::exit(1);
-                }
+                // dev-plan/76 phase 3b: a shared host checks each member's
+                // identity itself and runs every agent as a multiuser child.
                 install_serve_panic_hook();
                 let bind = std::net::SocketAddr::new(bind_ip, cli.port);
-                if let Err(e) = thclaws_core::server::run_supervisor(bind).await {
+                if let Err(e) =
+                    thclaws_core::server::run_supervisor(bind, multi_tenant_mode(&cli)).await
+                {
                     eprintln!("\n\x1b[31mhost error: {e}\x1b[0m");
                     std::process::exit(1);
                 }
@@ -1353,54 +1358,7 @@ async fn main() {
                     no_auth: cli.gui_shell_no_auth,
                     no_auth_allow_public: cli.gui_shell_no_auth_allow_public,
                 });
-            // dev-plan/35 Tier 1: multi-tenant mode.
-            let multi_tenant_mode = if cli.multi_tenant {
-                let secret = cli
-                    .multi_tenant_secret
-                    .clone()
-                    .or_else(|| std::env::var("THCLAWS_CLOUD_HMAC_SECRET").ok())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| {
-                        eprintln!(
-                            "\x1b[31m--multi-tenant requires --multi-tenant-secret or THCLAWS_CLOUD_HMAC_SECRET\x1b[0m"
-                        );
-                        std::process::exit(1);
-                    });
-                let idle_timeout_secs = cli
-                    .multi_tenant_idle_timeout
-                    .as_deref()
-                    .and_then(parse_ttl_secs)
-                    .unwrap_or(30 * 60);
-                // dev-plan/42: per-user working dirs when a base is given
-                // (flag or env). Unset → dev-plan/35 shared-cwd layout.
-                let workspaces_base = cli
-                    .multi_tenant_workspaces_base
-                    .clone()
-                    .or_else(|| std::env::var("THCLAWS_WORKSPACES_BASE").ok())
-                    .filter(|s| !s.is_empty())
-                    .map(std::path::PathBuf::from);
-                // dev-plan/42: read-only agent-def source seeded into each
-                // new per-user workspace (env-injected by the cloud).
-                let def_source = std::env::var("THCLAWS_SHARED_DEF_SOURCE")
-                    .ok()
-                    .filter(|s| !s.is_empty())
-                    .map(std::path::PathBuf::from);
-                // dev-plan/42 Phase 5: the workspace owner — their seeded def
-                // is writable so they can author + publish updates.
-                let owner_user_id = std::env::var("THCLAWS_OWNER_USER_ID")
-                    .ok()
-                    .filter(|s| !s.is_empty());
-                Some(thclaws_core::server::MultiTenantMode {
-                    hmac_secret: secret.into_bytes(),
-                    max_users: cli.multi_tenant_max_users,
-                    idle_timeout: std::time::Duration::from_secs(idle_timeout_secs),
-                    workspaces_base,
-                    def_source,
-                    owner_user_id,
-                })
-            } else {
-                None
-            };
+            let multi_tenant_mode = multi_tenant_mode(&cli);
             let serve_config = thclaws_core::server::ServeConfig {
                 bind: std::net::SocketAddr::new(bind_ip, cli.port),
                 gui_shell: gui_shell_mode,
@@ -1476,7 +1434,7 @@ async fn main() {
                     .and_then(|c| c.bots.first().map(|b| b.slug.clone()))
                     .unwrap_or_else(|| "main".to_string());
                 tokio::spawn(async move {
-                    if let Err(e) = thclaws_core::server::run_supervisor_on(listener).await {
+                    if let Err(e) = thclaws_core::server::run_supervisor_on(listener, None).await {
                         eprintln!("\n\x1b[31mhost error: {e}\x1b[0m");
                     }
                 });
@@ -2373,6 +2331,7 @@ fn run_schedule_subcommand(cmd: ScheduleCmd) -> i32 {
             timeout,
             disabled,
             watch,
+            deliver,
         } => {
             // Resolve the trigger: one-shot (--at absolute / --in
             // relative) vs recurring (--cron). clap already enforces
@@ -2440,6 +2399,7 @@ fn run_schedule_subcommand(cmd: ScheduleCmd) -> i32 {
                 watch_workspace: watch,
                 last_run: None,
                 last_exit: None,
+                deliver,
             };
             if let Err(e) = store.add(entry) {
                 eprintln!("\x1b[31merror: {e}\x1b[0m");
@@ -2825,4 +2785,55 @@ fn read_text_arg(path: &std::path::Path) -> std::io::Result<String> {
     } else {
         std::fs::read_to_string(path)
     }
+}
+
+/// dev-plan/35 Tier 1: multi-tenant mode, from `--multiuser` and its flags/env.
+#[cfg(feature = "gui")]
+fn multi_tenant_mode(cli: &Cli) -> Option<thclaws_core::server::MultiTenantMode> {
+    if !cli.multi_tenant {
+        return None;
+    }
+    let secret = cli
+        .multi_tenant_secret
+        .clone()
+        .or_else(|| std::env::var("THCLAWS_CLOUD_HMAC_SECRET").ok())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            eprintln!(
+                "\x1b[31m--multi-tenant requires --multi-tenant-secret or THCLAWS_CLOUD_HMAC_SECRET\x1b[0m"
+            );
+            std::process::exit(1);
+        });
+    let idle_timeout_secs = cli
+        .multi_tenant_idle_timeout
+        .as_deref()
+        .and_then(parse_ttl_secs)
+        .unwrap_or(30 * 60);
+    // dev-plan/42: per-user working dirs when a base is given
+    // (flag or env). Unset → dev-plan/35 shared-cwd layout.
+    let workspaces_base = cli
+        .multi_tenant_workspaces_base
+        .clone()
+        .or_else(|| std::env::var("THCLAWS_WORKSPACES_BASE").ok())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    // dev-plan/42: read-only agent-def source seeded into each
+    // new per-user workspace (env-injected by the cloud).
+    let def_source = std::env::var("THCLAWS_SHARED_DEF_SOURCE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    // dev-plan/42 Phase 5: the workspace owner — their seeded def
+    // is writable so they can author + publish updates.
+    let owner_user_id = std::env::var("THCLAWS_OWNER_USER_ID")
+        .ok()
+        .filter(|s| !s.is_empty());
+    Some(thclaws_core::server::MultiTenantMode {
+        hmac_secret: secret.into_bytes(),
+        max_users: cli.multi_tenant_max_users,
+        idle_timeout: std::time::Duration::from_secs(idle_timeout_secs),
+        workspaces_base,
+        def_source,
+        owner_user_id,
+    })
 }

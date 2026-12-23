@@ -571,6 +571,7 @@ fn workflow_log(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
         send_workflow_event(crate::shared_session::ViewEvent::ToolCallResult {
             name: "WorkflowLog".to_string(),
             output: msg,
+            is_error: false,
             ui_resource: None,
         });
     }
@@ -1130,6 +1131,7 @@ fn subagent(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
         send_workflow_event(crate::shared_session::ViewEvent::ToolCallResult {
             name: "WorkflowWorker".to_string(),
             output: chat_output,
+            is_error: !success,
             ui_resource: None,
         });
     }

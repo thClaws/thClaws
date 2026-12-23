@@ -115,10 +115,20 @@ export function BotShell() {
           return null;
         }
       })();
+      // dev-plan/78 C3b: a hand-off link names the agent that asked.
+      const linked = (() => {
+        try {
+          return new URLSearchParams(window.location.search).get("agent");
+        } catch {
+          return null;
+        }
+      })();
       const want =
-        remembered && rows.some((r) => r.slug === remembered)
-          ? remembered
-          : rows[0].slug;
+        linked && rows.some((r) => r.slug === linked)
+          ? linked
+          : remembered && rows.some((r) => r.slug === remembered)
+            ? remembered
+            : rows[0].slug;
       configureBots(
         rows.map((r) => r.slug),
         want,

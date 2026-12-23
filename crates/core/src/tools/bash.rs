@@ -1692,6 +1692,7 @@ fn scrub_sensitive_env(cmd: &mut tokio::process::Command) {
             "THAILLM_API_KEY",
             "XAI_API_KEY",
             "MOONSHOT_API_KEY",
+            "SIS_HUB_API_KEY",
             "BRAVE_SEARCH_API_KEY",
             "BRAVE_API_KEY",
             "TAVILY_API_KEY",
