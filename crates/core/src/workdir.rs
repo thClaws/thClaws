@@ -113,6 +113,11 @@ pub fn cloud_sync_root(session_cwd: &std::path::Path) -> PathBuf {
 /// exactly when there is a host. Without one they are the same directory and
 /// this is `None`, which keeps every rule below a no-op off a host.
 pub fn agent_dir() -> Option<PathBuf> {
+    // A multiuser agent hands each member a seeded copy of its folder, which
+    // is their working dir: there `.thclaws/…` is already the member's own.
+    if is_multiuser() {
+        return None;
+    }
     let root = match std::env::var("THCLAWS_WORKSPACE_ROOT") {
         Ok(s) if !s.trim().is_empty() => PathBuf::from(s),
         _ => return None,

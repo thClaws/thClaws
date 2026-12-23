@@ -936,7 +936,12 @@ fn multiuser_refusal(ty: &str) -> Option<&'static str> {
         | "gui_shell_mode_set"
         | "gui_shell_set_default"
         | "workspace_trust"
-        | "workspace_trust_apply" => Some(SHARED_SETTING_REFUSAL),
+        | "workspace_trust_apply"
+        | "room_api"
+        | "room_upload"
+        | "room_download"
+        | "room_agent_join"
+        | "room_agent_leave" => Some(SHARED_SETTING_REFUSAL),
         "gui_shell_plugin_install" | "gui_shell_skill_install" => Some(SHARED_INSTALL_REFUSAL),
         // The browser is off in a shared workspace (config.rs); these would
         // only fail later, but one browser's frames and input must never be
@@ -1194,6 +1199,11 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
             // frame sent before the new App subscribes is lost.
             (ctx.dispatch)(crate::branding::payload().to_string());
             (ctx.dispatch)(crate::confine::status_frame().to_string());
+            if !crate::workdir::is_multiuser() {
+                if let (Ok(root), Ok(bin)) = (std::env::current_dir(), std::env::current_exe()) {
+                    crate::room_desk::resume(&root, bin);
+                }
+            }
             // Same for a pending approval: the WS connect replays it once,
             // before the remounted App's modal subscribes, and the turn then
             // waits forever. The modal drops ids it already holds.
@@ -1509,6 +1519,7 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
                     watch_workspace: false,
                     last_run: None,
                     last_exit: None,
+                    deliver: Vec::new(),
                 };
                 match crate::schedule::ScheduleStore::load().and_then(|mut st| {
                     st.add(sched)?;
@@ -1660,6 +1671,7 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
                             watch_workspace: false,
                             last_run: None,
                             last_exit: None,
+                            deliver: Vec::new(),
                         })?;
                     }
                     st.save()
@@ -3116,6 +3128,13 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
                     let free_local = shell_id == "media-studio"
                         && crate::media::registry::runs_on_suite(&tool_name, &args);
                     rt.block_on(scope.run(async {
+                        if let Some((_, blocked)) = crate::policy::actions::refusal(
+                            &tool_name,
+                            &args,
+                            tool.requires_approval(&args),
+                        ) {
+                            return Err(blocked);
+                        }
                         if tool.requires_approval(&args) && !free_local {
                             let decision = if prefer_inline {
                                 // Inline path: dispatch an approval_request
@@ -3863,6 +3882,7 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
                 watch_workspace,
                 last_run: None,
                 last_exit: None,
+                deliver: Vec::new(),
             };
             let result = (|| -> crate::error::Result<()> {
                 let mut store = crate::schedule::ScheduleStore::load()?;
@@ -5243,6 +5263,153 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
             });
         }
 
+        // dev-plan/78 phase 10a: rooms from the desktop. The engine holds the
+        // cloud token; the webview names a rooms path and gets the body back.
+        "room_api" => {
+            let url = effective_cloud_url();
+            let dispatch = ctx.dispatch.clone();
+            let req_id = msg.get("req_id").cloned().unwrap_or(Value::Null);
+            let method = msg
+                .get("method")
+                .and_then(|v| v.as_str())
+                .unwrap_or("GET")
+                .to_string();
+            let path = msg
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let body = msg.get("body").cloned().filter(|b| !b.is_null());
+            tokio::spawn(async move {
+                let frame = match crate::room_desk::api(&url, &method, &path, body).await {
+                    Ok((status, body)) => serde_json::json!({
+                        "type": "room_api_result", "req_id": req_id, "status": status, "body": body,
+                    }),
+                    Err(e) => serde_json::json!({
+                        "type": "room_api_result", "req_id": req_id, "status": 0, "error": e.to_string(),
+                    }),
+                };
+                dispatch(frame.to_string());
+            });
+        }
+
+        "room_upload" => {
+            use base64::Engine as _;
+            let url = effective_cloud_url();
+            let dispatch = ctx.dispatch.clone();
+            let req_id = msg.get("req_id").cloned().unwrap_or(Value::Null);
+            let room_id = msg
+                .get("room_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let name = msg
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("file")
+                .to_string();
+            let data = msg
+                .get("data")
+                .and_then(|v| v.as_str())
+                .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok());
+            tokio::spawn(async move {
+                let res = match data {
+                    Some(d) => crate::room_desk::upload(&url, &room_id, &name, d).await,
+                    None => Err(crate::error::Error::Config("no file data".into())),
+                };
+                let frame = match res {
+                    Ok(id) => serde_json::json!({
+                        "type": "room_upload_result", "req_id": req_id, "id": id, "name": name,
+                    }),
+                    Err(e) => serde_json::json!({
+                        "type": "room_upload_result", "req_id": req_id, "error": e.to_string(),
+                    }),
+                };
+                dispatch(frame.to_string());
+            });
+        }
+
+        "room_download" => {
+            let url = effective_cloud_url();
+            let dispatch = ctx.dispatch.clone();
+            let get = |k: &str| {
+                msg.get(k)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let (room_id, file_id, name) = (get("room_id"), get("file_id"), get("name"));
+            let ws_root = crate::workdir::current_workdir();
+            tokio::spawn(async move {
+                let frame = match crate::room_desk::download(
+                    &url, &room_id, &file_id, &name, &ws_root,
+                )
+                .await
+                {
+                    Ok(p) => serde_json::json!({
+                        "type": "room_download_result", "file_id": file_id,
+                        "path": p.strip_prefix(&ws_root).unwrap_or(&p).to_string_lossy(),
+                    }),
+                    Err(e) => serde_json::json!({
+                        "type": "room_download_result", "file_id": file_id, "error": e.to_string(),
+                    }),
+                };
+                dispatch(frame.to_string());
+            });
+        }
+
+        "room_agent_status" => {
+            let root = std::env::current_dir().unwrap_or_default();
+            let list: Vec<Value> = crate::room_desk::joined(&root)
+                .into_iter()
+                .map(|j| {
+                    let on = crate::room_desk::watching(&root, &j.room_id);
+                    serde_json::json!({
+                        "room_id": j.room_id, "member_id": j.member_id, "handle": j.handle,
+                        "room_name": j.room_name, "watching": on,
+                    })
+                })
+                .collect();
+            (ctx.dispatch)(
+                serde_json::json!({ "type": "room_agent_status_result", "joined": list })
+                    .to_string(),
+            );
+        }
+
+        "room_agent_join" | "room_agent_leave" => {
+            let url = effective_cloud_url();
+            let dispatch = ctx.dispatch.clone();
+            let join = ty == "room_agent_join";
+            let room_id = msg
+                .get("room_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let handle = msg
+                .get("handle")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let root = std::env::current_dir().unwrap_or_default();
+            let bin = std::env::current_exe().unwrap_or_default();
+            tokio::spawn(async move {
+                let res = if join {
+                    crate::room_desk::join(&url, &root, &room_id, &handle, bin)
+                        .await
+                        .map(|_| ())
+                } else {
+                    crate::room_desk::leave(&root, &room_id).await
+                };
+                dispatch(
+                    serde_json::json!({
+                        "type": "room_agent_result", "room_id": room_id, "joined": join,
+                        "ok": res.is_ok(), "error": res.err().map(|e| e.to_string()),
+                    })
+                    .to_string(),
+                );
+            });
+        }
+
         "cloud_quota" => {
             let url = effective_cloud_url();
             let dispatch = ctx.dispatch.clone();
@@ -5923,6 +6090,7 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
                     .unwrap_or_default(),
                 "chromium_found": chromium.is_some(),
                 "viewport": format!("{vw}×{vh}"),
+                "handoff": crate::browser_handoff::status(),
             });
             (ctx.dispatch)(payload.to_string());
         }
@@ -5932,6 +6100,16 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
         // through this client's dispatch until stop. Each start
         // re-attaches to the currently active page, so toggling
         // takeover recovers from closed tabs.
+        // dev-plan/78 C3b: the person is done with the step the agent
+        // asked for; its waiting `BrowserHandoff` call returns.
+        "browser_handback" => {
+            let note = msg.get("note").and_then(Value::as_str).unwrap_or("");
+            let ok = crate::browser_handoff::hand_back(note);
+            (ctx.dispatch)(
+                serde_json::json!({"type": "browser_handback_result", "ok": ok}).to_string(),
+            );
+        }
+
         "browser_screencast_start" => {
             let dispatch = ctx.dispatch.clone();
             let viewer = ctx.viewer_id;
@@ -7295,16 +7473,17 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
                 .into_iter()
                 .map(|a| {
                     let log_path = mailbox.output_log_path(&a.agent);
-                    let output: Vec<String> = std::fs::read_to_string(&log_path)
-                        .unwrap_or_default()
-                        .lines()
-                        .rev()
-                        .take(100)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .map(String::from)
-                        .collect();
+                    // Lossy: one cut-off character must not blank the pane.
+                    let output: Vec<String> =
+                        String::from_utf8_lossy(&std::fs::read(&log_path).unwrap_or_default())
+                            .lines()
+                            .rev()
+                            .take(100)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .map(String::from)
+                            .collect();
                     serde_json::json!({
                         "name": a.agent,
                         "status": a.status,
@@ -8585,6 +8764,7 @@ mod tests {
             worker_busy: Arc::new(AtomicBool::new(false)),
             workflow_approver: crate::workflow::WorkflowApprover::new(),
             session_roots: None,
+            member_approval: None,
             browser_mcp: Arc::new(std::sync::RwLock::new(None)),
         };
         (Arc::new(shared), input_rx, events_rx)

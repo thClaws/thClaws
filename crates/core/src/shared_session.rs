@@ -341,6 +341,9 @@ pub enum ViewEvent {
     ToolCallResult {
         name: String,
         output: String,
+        /// The tool failed or was refused (permission, policy, error):
+        /// the chat shows ✗ instead of ✓.
+        is_error: bool,
         /// MCP-Apps widget to embed inline alongside this tool's
         /// result. Carried verbatim from [`crate::agent::AgentEvent`]
         /// so the frontend translator can ship it on the
@@ -580,6 +583,17 @@ pub struct DisplayMessage {
     /// live reasoning — a collapsed block above the answer — rather
     /// than inlining it into the reply text.
     pub thinking: Option<String>,
+    /// A knowledge tool's result, kept on its `tool` row so a reloaded
+    /// answer can rebuild its source chips (dev-plan/77 B2). Other tools'
+    /// output stays on the Terminal tab.
+    pub output: Option<String>,
+}
+
+pub fn is_knowledge_tool(name: &str) -> bool {
+    ["search_knowledge", "read_document"].iter().any(|t| {
+        name.strip_suffix(t)
+            .is_some_and(|head| head.is_empty() || head.ends_with(['_', '.', ':', '-']))
+    })
 }
 
 impl DisplayMessage {
@@ -593,17 +607,23 @@ impl DisplayMessage {
         if usage.is_empty() {
             return Self::from_messages(&session.messages);
         }
+        // One pass over the whole history (a tool's result lives in the
+        // message after its call), remembering where each message's rows
+        // end so a footer recorded at `after = N` lands after exactly N
+        // messages' worth of rows.
+        let (rows, ends) = Self::build(&session.messages);
+        let mut rows = rows.into_iter();
         let mut out: Vec<Self> = Vec::new();
-        let mut next = 0usize;
-        for (i, _) in session.messages.iter().enumerate() {
-            // Rebuild one message at a time so a footer recorded at
-            // `after = N` lands after exactly N messages' worth of rows.
-            out.extend(Self::from_messages(&session.messages[i..=i]));
+        let (mut taken, mut next) = (0usize, 0usize);
+        for (i, end) in ends.iter().enumerate() {
+            out.extend(rows.by_ref().take(end - taken));
+            taken = *end;
             while next < usage.len() && usage[next].after == i + 1 {
                 out.push(DisplayMessage {
                     role: "system".into(),
                     content: usage[next].text.clone(),
                     thinking: None,
+                    output: None,
                 });
                 next += 1;
             }
@@ -615,12 +635,19 @@ impl DisplayMessage {
                 role: "system".into(),
                 content: u.text.clone(),
                 thinking: None,
+                output: None,
             });
         }
         out
     }
 
     pub fn from_messages(messages: &[Message]) -> Vec<Self> {
+        Self::build(messages).0
+    }
+
+    /// The display rows, and for each message the row count after it.
+    fn build(messages: &[Message]) -> (Vec<Self>, Vec<usize>) {
+        let mut ends: Vec<usize> = Vec::with_capacity(messages.len());
         let mut out: Vec<DisplayMessage> = Vec::new();
         // Map tool_use_id → tool name so when we later see a
         // ToolResult we can ask "was the parent call AskUserQuestion?"
@@ -634,7 +661,10 @@ impl DisplayMessage {
                 Role::User => "user",
                 Role::Assistant => "assistant",
                 // System prompts never render as chat bubbles.
-                Role::System => continue,
+                Role::System => {
+                    ends.push(out.len());
+                    continue;
+                }
             };
 
             // Walk content blocks. Text accumulates into a single bubble
@@ -662,6 +692,7 @@ impl DisplayMessage {
                             role: "tool".into(),
                             content: name.clone(),
                             thinking: None,
+                            output: None,
                         });
                     }
                     ContentBlock::ToolResult {
@@ -674,6 +705,16 @@ impl DisplayMessage {
                         // both the question and the answer rather
                         // than a question with an invisible reply.
                         // Other tools' raw output stays on Terminal.
+                        if let Some(name) = tool_use_names
+                            .get(tool_use_id)
+                            .filter(|n| is_knowledge_tool(n))
+                        {
+                            if let Some(row) = out.iter_mut().rev().find(|r| {
+                                r.role == "tool" && &r.content == name && r.output.is_none()
+                            }) {
+                                row.output = Some(content.to_text());
+                            }
+                        }
                         if tool_use_names
                             .get(tool_use_id)
                             .map(|n| n == "AskUserQuestion")
@@ -686,6 +727,7 @@ impl DisplayMessage {
                                     role: "user".into(),
                                     content: trimmed.to_string(),
                                     thinking: None,
+                                    output: None,
                                 });
                             }
                         }
@@ -715,12 +757,14 @@ impl DisplayMessage {
                     role: role.to_string(),
                     content: text,
                     thinking,
+                    output: None,
                 });
             }
             out.extend(deferred_tools);
             out.extend(deferred_user_replies);
+            ends.push(out.len());
         }
-        out
+        (out, ends)
     }
 }
 
@@ -760,6 +804,9 @@ pub struct SharedSessionHandle {
     /// HOME-relative defaults. `None` for single-tenant `--serve`,
     /// desktop GUI, and CLI — those use the legacy paths unchanged.
     pub session_roots: Option<crate::multi_tenant::SessionRoots>,
+    /// Multiuser: this member's own approval channel. `None` elsewhere,
+    /// where the process-wide approver is the one to use.
+    pub member_approval: Option<crate::multi_tenant::MemberApproval>,
     /// docs/browser Phase 1: the engine-managed Playwright MCP client
     /// (server name `browser`), once connected. Lets the IPC layer
     /// drive UI-initiated, read-only calls (the Browser tab's
@@ -1314,6 +1361,7 @@ pub fn spawn_with_roots(
         worker_busy,
         workflow_approver,
         session_roots,
+        member_approval: None,
         browser_mcp,
     }
 }
@@ -1511,6 +1559,10 @@ async fn run_worker(
     // Re-applied by the settings watcher below, so a Settings-menu toggle
     // lands without a restart.
     config.apply_process_globals();
+    // dev-plan/77 M2: what outlived its KMS's retention goes before anything reads it.
+    for line in crate::kms_retention::sweep_all() {
+        eprintln!("{line}");
+    }
 
     // Shared SkillTool store — we keep a handle in WorkerState so
     // `/skill install` can repopulate it without restarting.
@@ -2343,7 +2395,12 @@ async fn run_worker(
                 // dev-plan/27: auto-learn before we lose the session's
                 // history. The agent currently has it loaded; ingest
                 // depends on that.
-                run_auto_learn_pipeline(&mut state, &events_tx, &cancel, &input_tx_self).await;
+                // The sidebar's "+" sends shell_cancel first; on an idle worker
+                // that leaves the token set, and the ingest turn below would be
+                // cancelled before it starts.
+                cancel.reset();
+                let learned =
+                    run_auto_learn_pipeline(&mut state, &events_tx, &cancel, &input_tx_self).await;
                 save_history(&state.agent, &mut state.session, &state.session_store);
                 state.agent.clear_history();
                 state.session = Session::new(&state.config.model, state.cwd.to_string_lossy());
@@ -2379,6 +2436,10 @@ async fn run_worker(
                 let _ = crate::permissions::take_pre_plan_mode();
                 crate::permissions::set_current_mode_and_broadcast(state.agent.permission_mode);
                 let _ = events_tx.send(ViewEvent::HistoryReplaced(Vec::new()));
+                // After the replace, or the clear wipes it before anyone reads it.
+                if let Some(notice) = learned {
+                    let _ = events_tx.send(ViewEvent::SlashOutput(notice));
+                }
                 let _ = events_tx.send(ViewEvent::SessionListRefresh(build_session_list(
                     &state.session_store,
                     &state.session.id,
@@ -4110,7 +4171,7 @@ async fn run_worker(
     // ingest (session_is_substantive guards too, but ordering keeps
     // the discard log accurate). Same agent state the NewSession
     // path uses — history still loaded.
-    run_auto_learn_pipeline(&mut state, &events_tx, &cancel, &input_tx_self).await;
+    let _ = run_auto_learn_pipeline(&mut state, &events_tx, &cancel, &input_tx_self).await;
 
     // Discard-on-exit for sessions the user never engaged with.
     // Every thclaws launch mints a fresh session and writes its
@@ -4176,9 +4237,16 @@ async fn run_auto_learn_pipeline(
     events_tx: &broadcast::Sender<ViewEvent>,
     cancel: &crate::cancel::CancelToken,
     input_tx: &mpsc::Sender<ShellInput>,
-) {
+) -> Option<String> {
     if !state.config.auto_learn {
-        return;
+        return None;
+    }
+    if crate::policy::auto_learn_denied() {
+        crate::auto_learn::log_event("skip: org policy denies auto-learn");
+        return Some(
+            "[auto-learn] off: your organisation's policy does not allow saving sessions to memory"
+                .into(),
+        );
     }
     let message_count = state.session.messages.len();
     if !crate::auto_learn::session_is_substantive(message_count) {
@@ -4188,12 +4256,12 @@ async fn run_auto_learn_pipeline(
             message_count,
             crate::auto_learn::MIN_TURNS_FOR_INGEST
         ));
-        return;
+        return None;
     }
     let kms_name = state.config.auto_learn_kms.clone();
     if kms_name.trim().is_empty() {
         crate::auto_learn::log_event("skip: auto_learn_kms is empty");
-        return;
+        return None;
     }
 
     // Idempotent KMS bootstrap. Errors from `create` typically mean a
@@ -4206,8 +4274,19 @@ async fn run_auto_learn_pipeline(
             )),
             Err(e) => {
                 crate::auto_learn::log_event(&format!("skip: KmsCreate({kms_name}) failed: {e}"));
-                return;
+                return None;
             }
+        }
+    }
+
+    if let Some(k) = crate::kms::resolve(&kms_name) {
+        match crate::kms_retention::sweep(&k) {
+            Ok(gone) if !gone.is_empty() => crate::auto_learn::log_event(&format!(
+                "retention: {} page(s) of {kms_name} moved to the trash",
+                gone.len()
+            )),
+            Ok(_) => {}
+            Err(e) => crate::auto_learn::log_event(&format!("retention sweep failed: {e}")),
         }
     }
 
@@ -4221,14 +4300,33 @@ async fn run_auto_learn_pipeline(
     let _ = events_tx.send(ViewEvent::SlashOutput(format!(
         "[auto-learn] filing session as `{kms_name}/{page}`…"
     )));
+    let pages = |n: &str| crate::kms::resolve(n).map_or(0, |k| crate::kms::page_count(&k));
+    let before = pages(&kms_name);
     let lead_mb = crate::team::Mailbox::new(crate::team::Mailbox::default_dir());
     let _ = lead_mb.write_status("lead", "working", None);
     let stream = Box::pin(state.agent.run_turn(ingest_prompt));
     drive_turn_stream(stream, state, events_tx, cancel, &lead_mb, input_tx, None).await;
+    if pages(&kms_name) <= before {
+        crate::auto_learn::log_event(&format!(
+            "ingest wrote no page: session={} kms={kms_name}",
+            state.session.id
+        ));
+        return Some(format!(
+            "[auto-learn] could not file the last session into `{kms_name}`"
+        ));
+    }
     crate::auto_learn::mark_ingest_done();
     crate::auto_learn::log_event(&format!(
         "ingest ok: session={} kms={kms_name} page={page}",
         state.session.id
+    ));
+    let notice = Some(format!(
+        "[auto-learn] filed the last session as `{kms_name}/{page}`{}",
+        if crate::kms::redacts_name(&kms_name) {
+            " · ID, phone and plate numbers replaced by placeholders"
+        } else {
+            ""
+        }
     ));
 
     // Reconcile — throttled. The reconcile pass is expensive
@@ -4239,7 +4337,7 @@ async fn run_auto_learn_pipeline(
         crate::auto_learn::log_event(&format!(
             "skip reconcile: throttle window {hours}h not elapsed yet"
         ));
-        return;
+        return notice;
     }
     let reconcile_prompt =
         crate::shell_dispatch::compose_kms_reconcile_prompt(&kms_name, None, true);
@@ -4252,6 +4350,7 @@ async fn run_auto_learn_pipeline(
     crate::auto_learn::log_event(&format!(
         "reconcile ok: kms={kms_name} (next due in {hours}h)"
     ));
+    notice
 }
 
 /// Job-runner mode (`config.session_reset_per_turn`): archive the current
@@ -5534,11 +5633,13 @@ async fn drive_turn_stream_inner(
                 ui_resource,
                 ..
             }) => {
+                let is_error = output.is_err();
                 let out = output.unwrap_or_else(|e| e);
                 write_lead_log(&state.lead_log, "\x1b[90m✓\x1b[0m\n\x1b[32m");
                 let _ = events_tx.send(ViewEvent::ToolCallResult {
                     name,
                     output: out,
+                    is_error,
                     ui_resource,
                 });
             }
@@ -5910,11 +6011,13 @@ async fn handle_team_messages(
                 ui_resource,
                 ..
             }) => {
+                let is_error = output.is_err();
                 let out = output.unwrap_or_else(|e| e);
                 write_lead_log(&state.lead_log, "\x1b[90m✓\x1b[0m\n\x1b[32m");
                 let _ = events_tx.send(ViewEvent::ToolCallResult {
                     name,
                     output: out,
+                    is_error,
                     ui_resource,
                 });
             }
@@ -6618,6 +6721,74 @@ mod tests {
             ],
             "AskUser reply should surface; bash output should not"
         );
+    }
+
+    /// dev-plan/77 B2: a reload keeps a knowledge tool's result on its
+    /// row (the chips are rebuilt from it) even when usage footers are
+    /// interleaved, and other tools' output stays hidden.
+    #[test]
+    fn a_reload_keeps_knowledge_output_for_the_source_chips() {
+        use crate::types::{ContentBlock, Message, Role};
+        let call = |id: &str, name: &str| ContentBlock::ToolUse {
+            id: id.into(),
+            name: name.into(),
+            input: serde_json::json!({}),
+            thought_signature: None,
+        };
+        let result = |id: &str, text: &str| ContentBlock::ToolResult {
+            tool_use_id: id.into(),
+            content: text.to_string().into(),
+            is_error: false,
+        };
+        let mut session = crate::session::Session::new("m", "/tmp");
+        session.messages = vec![
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text { text: "q".into() }],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![call("k", "org-rag__search_knowledge"), call("b", "Bash")],
+            },
+            Message {
+                role: Role::User,
+                content: vec![
+                    result("k", "[ns · plan.pdf · หน้า 2]\nhi"),
+                    result("b", "ls"),
+                ],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::Text {
+                    text: "see plan.pdf".into(),
+                }],
+            },
+        ];
+        session.turn_usage = vec![crate::session::TurnUsage {
+            after: 4,
+            text: "[tokens]".into(),
+            cost_usd: 0.0,
+        }];
+        let rows = DisplayMessage::from_session(&session);
+        let shape: Vec<(&str, &str, Option<&str>)> = rows
+            .iter()
+            .map(|r| (r.role.as_str(), r.content.as_str(), r.output.as_deref()))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                ("user", "q", None),
+                (
+                    "tool",
+                    "org-rag__search_knowledge",
+                    Some("[ns · plan.pdf · หน้า 2]\nhi")
+                ),
+                ("tool", "Bash", None),
+                ("assistant", "see plan.pdf", None),
+                ("system", "[tokens]", None),
+            ]
+        );
+        assert!(is_knowledge_tool("read_document") && !is_knowledge_tool("my_search_knowledgex"));
     }
 
     /// Tool results without a known parent tool_use are silently

@@ -278,6 +278,12 @@ pub struct AppConfig {
     #[serde(default)]
     pub sensitive_enabled: bool,
 
+    /// Replace API keys, tokens and passwords with `[REDACTED]` in tool
+    /// output and model text (`crate::secret_redact`). On by default;
+    /// settings.json `secrets.redact`, forced by policy `runtime.redact_secrets`.
+    #[serde(default = "default_true_redact")]
+    pub redact_secrets: bool,
+
     /// Engine-managed browser automation (docs/browser, Phase 0+1).
     /// When `true`, `AppConfig::load()` injects the official Playwright
     /// MCP server as a synthetic engine-managed stdio config named
@@ -717,6 +723,7 @@ impl Default for AppConfig {
             image_tools_enabled: false,
             hal_enabled: false,
             sensitive_enabled: false,
+            redact_secrets: true,
             browser_enabled: default_browser_enabled(),
             browser_fast_steps: false,
             browser_headless: None,
@@ -957,6 +964,8 @@ pub struct ProjectConfig {
     /// flag) because dev-plan/55 §6 adds mode routing here later:
     /// tokenize (mask + restore) vs gate (refuse to send).
     pub sensitive: Option<SensitiveSettings>,
+    /// Secret redaction — `{ "redact": false }` turns it off.
+    pub secrets: Option<SecretsSettings>,
     /// Engine-managed Playwright browser automation. See
     /// [`AppConfig::browser_enabled`].
     #[serde(rename = "browserEnabled")]
@@ -1139,6 +1148,7 @@ impl Default for ProjectConfig {
             image_tools_enabled: Some(false),
             hal_enabled: Some(false),
             sensitive: None,
+            secrets: None,
             browser_enabled: None,
             browser_fast_steps: None,
             browser_headless: None,
@@ -1191,7 +1201,26 @@ impl AppConfig {
         // dev-plan/55 PII masking. The custom-dictionary term list has no
         // settings field yet (plan step 1's CSV) — empty until it does.
         crate::sensitive::configure(self.sensitive_enabled, Vec::new());
+        crate::secret_redact::configure(self.redact_secrets);
+        // dev-plan/77 M1: memory keeps no personal data. Unlike the masker
+        // this is at rest, so it holds under multiuser too.
+        let redact = crate::policy::memory()
+            .and_then(|m| m.redact_pii)
+            .unwrap_or(self.sensitive_enabled);
+        crate::kms::set_redacted_kms(redact.then(|| self.auto_learn_kms.clone()));
+        crate::kms::set_memory_kms(Some(self.auto_learn_kms.clone()));
     }
+}
+
+fn default_true_redact() -> bool {
+    true
+}
+
+/// `secrets` block in settings.json — `{ "redact": false }` to see raw keys.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecretsSettings {
+    pub redact: Option<bool>,
 }
 
 /// dev-plan/55: `sensitive` block in settings.json — PII masking before
@@ -2361,6 +2390,9 @@ impl ProjectConfig {
                 config.sensitive_enabled = b;
             }
         }
+        if let Some(b) = self.secrets.as_ref().and_then(|s| s.redact) {
+            config.redact_secrets = b;
+        }
         if let Some(b) = self.browser_enabled {
             config.browser_enabled = b;
         }
@@ -2659,15 +2691,28 @@ impl ProjectConfig {
             .collect();
         let filtered: Vec<crate::mcp::McpServerConfig> = parsed
             .into_iter()
-            .filter(|s| match crate::policy::mcp_server_refusal(s) {
+            .filter(|s| match crate::policy::mcp_server_signed_refusal(s) {
                 Some(reason) => {
-                    eprintln!("\x1b[33m[mcp] skipped: {reason}\x1b[0m");
+                    log_mcp_skip_once(&reason);
                     false
                 }
                 None => true,
             })
             .collect();
         Some(filtered)
+    }
+}
+
+/// Config is reloaded many times per session; say each skip once.
+fn log_mcp_skip_once(reason: &str) {
+    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<String>>> =
+        std::sync::Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if seen
+        .get_or_insert_with(Default::default)
+        .insert(reason.to_string())
+    {
+        eprintln!("\x1b[33m[mcp] skipped: {reason}\x1b[0m");
     }
 }
 
@@ -2947,8 +2992,13 @@ impl AppConfig {
         }
 
         // dev-plan/72: the organisation RAG through the gateway, per user.
-        // Never in a shared worker — its key is the owner's.
-        if !cfg!(test) && !crate::workdir::is_multiuser() {
+        // dev-plan/77: shared workers too — every call names its member
+        // (`org_rag_asker_headers`), and the sidecar and the gateway refuse
+        // one that doesn't instead of running it as the owner.
+        if !cfg!(test)
+            && (!crate::workdir::is_multiuser()
+                || crate::providers::thclaws_gateway::org_rag_on_behalf_enabled())
+        {
             if let Some(server) = crate::providers::thclaws_gateway::org_rag_mcp_config() {
                 if !config.mcp_servers.iter().any(|s| s.name == server.name) {
                     config.mcp_servers.push(server);

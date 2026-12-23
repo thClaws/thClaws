@@ -42,6 +42,7 @@ use super::AuthOk;
 /// Anything else in the uploaded tar is rejected before extraction.
 const ALLOWED_TOP_LEVEL: &[&str] = &[
     "settings.json",
+    "action-rules.json",
     "mcp.json",
     "AGENTS.md",
     "agents",

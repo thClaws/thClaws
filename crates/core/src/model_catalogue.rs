@@ -1173,6 +1173,7 @@ pub fn provider_kind_name(k: crate::providers::ProviderKind) -> &'static str {
         ProviderKind::DashScope => "dashscope",
         ProviderKind::QwenCloud => "qwen-cloud",
         ProviderKind::Sis => "sis",
+        ProviderKind::SisHub => "sis-hub",
         ProviderKind::ZAi => "zai",
         ProviderKind::LMStudio => "lmstudio",
         ProviderKind::VLlm => "vllm",

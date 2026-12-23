@@ -35,6 +35,12 @@ function formatCtx(n: number | null | undefined): string {
   return String(n);
 }
 
+/// Group headers show the provider id, except where the product names it.
+const PROVIDER_DISPLAY: Record<string, string> = {
+  "sis-hub": "SIS Hub Gateway",
+};
+const providerDisplay = (p: string) => PROVIDER_DISPLAY[p] ?? p;
+
 /// Drop the first `<segment>/` from a model id when that segment is the
 /// known prefix for its group. The full id is still sent on selection;
 /// only the display label is shortened to fit the narrow sidebar.
@@ -155,7 +161,8 @@ export function ModelPickerDropdown({ current, onClose }: Props) {
         models: g.models.filter(
           (m) =>
             m.id.toLowerCase().includes(q) ||
-            g.provider.toLowerCase().includes(q),
+            g.provider.toLowerCase().includes(q) ||
+            providerDisplay(g.provider).toLowerCase().includes(q),
         ),
       }))
       .filter((g) => g.models.length > 0);
@@ -280,7 +287,7 @@ export function ModelPickerDropdown({ current, onClose }: Props) {
                   background: "var(--bg-secondary)",
                 }}
               >
-                {g.provider}
+                {providerDisplay(g.provider)}
               </div>
               {g.models.map((m) => {
                 const isCurrent = m.id === current;

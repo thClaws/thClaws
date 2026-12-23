@@ -1,7 +1,9 @@
 pub mod apps;
 pub mod fixup;
 
-/// `thclaws office-fixup <file>...`: the same Thai fixup the engine applies
+const USAGE: &str = "usage: thclaws office-fixup [--thai-distribute] <file.docx|.xlsx|.pptx>...\n  --thai-distribute  justified Thai paragraphs in a .docx become Word's Thai distributed";
+
+/// `thclaws office-fixup [--thai-distribute] <file>...`: the same Thai fixup the engine applies
 /// after an office app saves, for callers outside the engine (the AI Suite's
 /// office service), so they run this code rather than a port of it. Handled
 /// before clap so it needs no config, keys or policy. Prints `fixed` or
@@ -11,12 +13,22 @@ pub fn maybe_handle_fixup_subcommand() {
     if args.next().as_deref() != Some(std::ffi::OsStr::new("office-fixup")) {
         return;
     }
-    let files: Vec<std::path::PathBuf> = args.map(Into::into).collect();
-    if files.is_empty() || files.iter().any(|f| f == "-h" || f == "--help") {
-        eprintln!("usage: thclaws office-fixup <file.docx|.xlsx|.pptx>...");
-        std::process::exit(if files.is_empty() { 2 } else { 0 });
+    let mut opts = fixup::FixupOptions::default();
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    for a in args {
+        if a == "-h" || a == "--help" {
+            eprintln!("{USAGE}");
+            std::process::exit(0);
+        } else if a == "--thai-distribute" {
+            opts.thai_distribute = true;
+        } else {
+            files.push(a.into());
+        }
     }
-    let opts = fixup::FixupOptions::default();
+    if files.is_empty() {
+        eprintln!("{USAGE}");
+        std::process::exit(2);
+    }
     let mut failed = false;
     for f in &files {
         match fixup::fixup_file(f, &opts) {

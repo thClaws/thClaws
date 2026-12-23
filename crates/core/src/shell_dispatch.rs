@@ -2889,6 +2889,22 @@ pub async fn dispatch(
             Ok(msg) => emit(events_tx, msg),
             Err(e) => emit(events_tx, format!("/kms trash: {e}")),
         },
+        SlashCommand::KmsRetention { name, set } => {
+            match crate::kms_retention::apply_retention(&name, set.as_deref()) {
+                Ok(msg) => {
+                    emit(events_tx, msg);
+                    broadcast_kms_update(events_tx);
+                }
+                Err(e) => emit(events_tx, format!("/kms retention: {e}")),
+            }
+        }
+        SlashCommand::KmsForget(args) => match crate::kms_retention::apply_forget(&args) {
+            Ok(msg) => {
+                emit(events_tx, msg);
+                broadcast_kms_update(events_tx);
+            }
+            Err(e) => emit(events_tx, format!("/kms forget: {e}")),
+        },
         SlashCommand::KmsRestore { name, page } => {
             match crate::kms_trash::apply_restore(&name, page.as_deref()) {
                 Ok(msg) => {
@@ -5426,6 +5442,10 @@ pub(crate) fn compose_kms_linker_prompt(
 /// dry-run (just propose) or apply (actually rewrite). The subagent's
 /// own body declares the four-pass procedure.
 pub(crate) fn compose_kms_reconcile_prompt(name: &str, focus: Option<&str>, apply: bool) -> String {
+    // dev-plan/77 M2: reconcile never merges a page that has expired.
+    if let Some(k) = crate::kms::resolve(name) {
+        let _ = crate::kms_retention::sweep(&k);
+    }
     let mode_clause = if apply {
         "**Apply mode** — rewrite outdated pages with `## History` sections, write `Conflict — <topic>.md` pages for ambiguous cases. Every write must preserve the original claim somewhere."
     } else {

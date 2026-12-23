@@ -397,6 +397,8 @@ failed` หรือ `expired` แปลว่า policy กับ key ไม่
 | `sso` (OIDC discovery, PKCE, เก็บ token, identity ไปยัง gateway) | 4 | ✅ Ship แล้ว (ทดสอบจริงกับ Google) | v0.6.0 |
 | `audit` (บันทึก tool call ฝั่ง client, sink แบบ file + http) | 5 | ✅ ทำแล้ว — [RFC 0001](docs/rfc/0001-tool-call-audit.md), [#203](https://github.com/thClaws/thClaws/issues/203) | v0.120.0 |
 | `runtime` (บังคับ permission mode, รายการ tool ที่ห้าม, สวิตช์ Remote + `--serve`) | 8 | ✅ ทำแล้ว | release ถัดไป |
+| `actions` (กฎราย call: allow / ask / deny ตาม verb และเป้าหมาย พร้อมส่งคำขออนุมัติไปถูกคน) | 9 | ✅ ทำแล้ว — [RFC 0002](docs/rfc/0002-action-rules.md) | release ถัดไป |
+| `memory` (สวิตช์ auto-learn, ปิดบังข้อมูลส่วนบุคคลก่อนเก็บ, เพดานอายุการเก็บ) | 10 | ✅ ทำแล้ว | release ถัดไป |
 
 ไฟล์ policy ที่มี block ครบทุกตัวใช้ได้กับ build v0.5.x ขึ้นไปทั้งหมด
 block ของเฟสที่ยังไม่ทำจะถูกยอมรับแต่เฉยๆ เมื่อเฟสนั้น ship ไฟล์ policy
@@ -413,10 +415,12 @@ block ของเฟสที่ยังไม่ทำจะถูกยอ�
 | plugin allow-list กันที่การติดตั้ง ไม่ใช่ที่ดิสก์ | เมื่อ `allow_external_mcp: false` MCP server แบบ stdio ถูกปฏิเสธ และแบบ HTTP ต้องตรง `allowed_hosts` แต่ไฟล์ที่คัดลอกลงโฟลเดอร์ skills หรือ plugins ตรงๆ (ด้วยมือหรือด้วย `Bash` ของ agent) ยังโหลดอยู่ ให้ใช้คู่กับ `runtime.deny_tools` และ egress filtering |
 | `WebFetch` / `WebSearch` ไม่วิ่งผ่าน gateway | มันคือการเข้าเว็บทั่วไป ให้ใช้ network firewall ดูแล |
 | `gateway.fail_closed` บังคับด้วยโครงสร้างโค้ด | ไม่มีเส้นทางไหนสร้าง provider ตรงได้ขณะ gateway ทำงาน แต่ไม่มี guard แยกที่ชั้น HTTP |
-| audit sink เป็น fail-open | SIEM ที่ติดต่อไม่ได้ไม่เคยบล็อก tool call ของที่หายถูกนับและแสดงใน `/policy status` ถ้าท่าทีด้าน compliance ของคุณต้องการ audit แบบ fail-closed บอกเราได้ — เป็น change request ไม่ใช่ flag |
+| audit sink เป็น fail-open โดยค่าเริ่มต้น | SIEM ที่ติดต่อไม่ได้ไม่เคยขวางงานปกติ ของที่หายถูกนับและแสดงใน `/policy status` ส่วน `audit.require_intent_for` ทำให้ record เป็น fail-closed สำหรับ call ที่สำคัญ (ที่คนอนุมัติ ลบ ส่ง หรือจ่ายเงิน) ถ้าเขียนไม่ได้ call นั้นจะถูกปฏิเสธ |
 | ยังเพิกถอน key ไม่ได้โดยไม่ build ใหม่ | ถ้า signing key รั่ว ทางแก้คือ keypair ใหม่ binary ใหม่ และลงนาม policy ใหม่ วันนี้ยังไม่มี kill switch จากระยะไกล |
 | ทดสอบจริงกับ IdP เฉพาะ Google Workspace | Okta และ Entra ID รองรับและมี unit test พร้อม template ของ policy ให้กันเวลา smoke test หนึ่งรอบกับ tenant ของคุณเอง |
-| deployment แบบเซิร์ฟเวอร์ร่วม (multiuser) บังคับ auto-approve | worker ตัวเดียวที่รับใช้หลายคนส่ง prompt ขออนุมัติไปหาคนที่ถูกต้องไม่ได้ ให้เปิด `audit` ที่นั่น |
+| deployment แบบเซิร์ฟเวอร์ร่วม (multiuser) auto-approve call ที่ไม่มีกฎ | หน้าต่างขออนุมัติปกติไม่มีคนเดียวให้ถาม จึงถูกบังคับเป็น auto แต่กฎ `actions` ยังมีผล `deny` ปฏิเสธ และ `ask` ไปถึงเฉพาะสมาชิกที่สั่ง call นั้น ให้เขียนกฎ `ask` สำหรับทุกอย่างที่ต้องให้คนอนุมัติ และเปิด `audit` |
+| การปิดบังในความจำจับได้เฉพาะบางชนิด | เลขบัตรประชาชน เบอร์โทร ทะเบียนรถ และชื่อที่มีคำนำหน้า ชื่อที่ไม่มีคำนำหน้า อีเมล และที่อยู่ไม่ถูกจับ หน้าที่เก็บก่อนเปิดการปิดบังไม่ถูกเขียนใหม่ และประวัติ session ยังมีข้อมูลเดิมจนกว่าจะลบ |
+| กฎ actions อ่านได้เท่าที่ engine ระบุได้ | `external` ของ Bash เป็น "ไม่รู้" เสมอ และกฎบน tool ส่งเมลไม่เห็น `mail` / `sendmail` ที่รันจาก Bash ข้อเท็จจริงที่ "ไม่รู้" ทำให้กฎ `ask` และ `deny` match แต่ไม่ทำให้กฎ `allow` match ดู [RFC 0002](docs/rfc/0002-action-rules.md#known-gaps) |
 
 ---
 
@@ -434,6 +438,8 @@ block ของเฟสที่ยังไม่ทำจะถูกยอ�
 | `sso` | ใครใช้ได้ | มี IdP อยู่แล้วและอยากให้กระบวนการเข้า/ออกมีผล |
 | `audit` | เกิดอะไรขึ้น | compliance ต้องการหลักฐาน หรือคุณรันแบบ multiuser |
 | `runtime` | อะไรเกิดขึ้นได้บ้าง | ต้องการคำว่า "ทำไม่ได้" ไม่ใช่ "ถูกบันทึกไว้" |
+| `actions` | tool ทำอะไรกับอะไรได้ และใครอนุมัติ | tool มีประโยชน์ แต่บางการใช้งานเสี่ยง |
+| `memory` | agent เก็บอะไรเกี่ยวกับคนได้บ้าง และเก็บนานแค่ไหน | มีข้อมูลส่วนบุคคลผ่านแชต (PDPA, คำขอของเจ้าของข้อมูล) |
 
 `audit` ตอบว่า *เกิดอะไรขึ้น*; `runtime` ตัดสินว่า *อะไรเกิดขึ้นได้*
 ผู้ตรวจสอบถามข้อแรก สถาปนิกความปลอดภัยถามข้อสอง
@@ -559,6 +565,87 @@ header — audit log ที่ gateway ของคุณมีอยู่แ�
   ใน `/policy status` และใน record `session_end`
 - `enabled: true` พร้อม `sinks` ว่าง จะปฏิเสธการเริ่มทำงาน เหมือน gateway
   ที่เปิดแต่ไม่มี URL
+- record `tool_intent` ถูกเขียน **ก่อน** call แต่ละครั้งทำงาน และ
+  `tool_call` ของ call นั้นมี `intent_id` เดียวกัน call ที่เริ่มแล้วไม่จบ
+  จึงมองเห็นได้ `require_intent_for: ["ask", "irreversible"]` ทำให้การเขียนนี้
+  เป็น fail-closed สำหรับ call ที่คนอนุมัติ และการลบ ส่ง หรือจ่ายเงิน ส่วนที่เหลือ
+  ยังเป็น fail-open
+
+### กฎ actions
+
+`runtime.deny_tools` ปิด tool ทั้งตัว ส่วน `policies.actions` ตัดสินราย call
+แต่ละ call ถูกย่อเหลือ verb (`read`, `write`, `delete`, `send`, `execute`,
+`navigate`) กับเป้าหมาย (path ในหรือนอก workspace, host, ผู้รับเมลในหรือนอก
+`org_domains`, คำสั่ง Bash) แล้วกฎแรกที่ match บอกว่า `allow`, `ask` หรือ
+`deny`:
+
+```json
+"actions": {
+  "enabled": true,
+  "org_domains": ["acme.example"],
+  "rules": [
+    { "tool": "gmail__*", "verb": "send", "external": true, "effect": "ask",
+      "reason": "ส่งเมลออกนอก ACME ต้องให้คุณอนุมัติก่อน" },
+    { "tool": "Bash", "verb": "delete", "inside_workspace": false, "effect": "deny" }
+  ],
+  "default": "allow"
+}
+```
+
+- `ask` ขอให้คนอนุมัติ call นั้นครั้งเดียว (รอ 10 นาทีโดยค่าเริ่มต้น แล้วปฏิเสธ)
+  บนเซิร์ฟเวอร์ร่วมจะถามเฉพาะสมาชิกที่สั่ง call นั้น
+- `deny` ปฏิเสธก่อน call ทำงาน โมเดลถูกบอกว่าการปฏิเสธเป็นที่สุด และห้ามยื่น
+  วิธีเลี่ยงให้ผู้ใช้
+- ข้อเท็จจริงที่ engine ระบุไม่ได้ ไม่เคยทำให้กฎ `allow` match
+- ทีมและผู้ใช้แต่ละคนเพิ่มกฎ **ที่ไม่ได้ลงนาม** ได้ใน
+  `.thclaws/action-rules.json` (ของ workspace) และ
+  `~/.config/thclaws/action-rules.json` (ส่วนตัว ใช้ได้แม้ build ที่ไม่มี
+  policy) กฎเหล่านี้ทำได้แค่เข้มขึ้น ผลที่เข้มที่สุดระหว่างองค์กร workspace และ
+  ส่วนตัวเป็นผลสุดท้าย และ `allow` ที่ไม่ได้ลงนามยก `ask` หรือ `deny` ขององค์กร
+  ไม่ได้
+
+ดีไซน์เต็ม: [RFC 0002](docs/rfc/0002-action-rules.md)
+
+### ความจำและความรู้
+
+agent ดึงข้อมูลจากสองที่ และแต่ละที่มีกลไกควบคุมต่างกัน **ความรู้ขององค์กร**
+คือเอกสารที่อัปโหลดเข้าคลังความรู้ที่ใช้ร่วมกัน **ความจำ** คือสิ่งที่ agent จดเอง
+จาก session ของมัน (KMS ของ auto-learn และ `MemoryWrite`) prompt แยกสองอย่างนี้
+ออกจากกัน ความรู้อ้างชื่อไฟล์และหน้า ความจำอ้างเป็น `(from memory: <kms>/<page>)`
+
+`policies.memory` กำหนดว่า agent เก็บอะไรเกี่ยวกับคนได้บ้าง:
+
+```json
+"memory": {
+  "enabled": true,
+  "auto_learn": "allow",
+  "redact_pii": true,
+  "retention_days": 180
+}
+```
+
+- `auto_learn: "deny"` ปิดการบันทึก session ไม่ว่า settings จะตั้งไว้อย่างไร
+- `redact_pii` บังคับปิดบังข้อมูลก่อนเขียนลงความจำ (`true`) หรือบังคับปิด
+  (`false`) ถ้าไม่ใส่จะเป็นไปตาม setting `sensitive` เลขบัตรประชาชน เบอร์โทร
+  ทะเบียนรถ และชื่อที่ตามหลังคำนำหน้าจะถูกเก็บเป็นชนิดของข้อมูล
+  (`[เลขบัตรประชาชน]`, `[เบอร์โทร]`, …) และแปลงกลับไม่ได้
+- `retention_days` เป็นเพดานของทุก KMS หน้าที่หมดอายุย้ายไปถังขยะของ KMS และถูก
+  ทำลายหลัง 30 วัน `/kms retention <name>` ดูและตั้งค่าของ KMS แต่ละตัว
+- `/kms forget <term>` แสดงทุกหน้าและ source ที่มีชื่อ เลขบัตร หรือเบอร์โทรนั้น
+  `--yes` ย้ายไปถังขยะ `--purge` ทำลายทันที audit log บันทึกจำนวนและ sha256
+  ของคำ ไม่บันทึกตัวคำ ประวัติ session ไม่ถูกแตะ ถ้าตอบคำขอของเจ้าของข้อมูล
+  ต้องลบ session แยกต่างหาก
+
+สำหรับการค้นคลังความรู้ (บน cloud stack) engine ยัง:
+- ค้นด้วย **สิทธิ์ของคนที่ถาม** สมาชิกของ workspace ที่ใช้ร่วมกันได้สิทธิ์ของ
+  ตัวเอง ยืนยันด้วยลายเซ็นที่ control plane ออกให้ ส่วนผู้ใช้แอปแชตได้เฉพาะ
+  คลังที่เจ้าของเปิดให้บอต
+- แสดง chip ต่อเอกสารที่อ้างใต้คำตอบ และแจ้งเมื่อคำตอบที่อ่านเอกสารไม่ได้อ้าง
+  เอกสารใดเลย
+- บันทึกว่าใครอ่านเอกสารไหน (ไม่เก็บคำถามและเนื้อหา)
+- ครอบข้อความที่ค้นได้ว่าเป็นข้อมูล และติดธงข้อความที่พยายามสั่ง model
+  ("⚠ เอกสารมีข้อความที่สั่งงาน AI: <file>") การติดธงเป็นแบบ heuristic
+  และไม่บล็อกอะไร ให้คงกฎ `actions` ไว้กับ tool ที่เสี่ยง
 
 ### Checklist ตรวจก่อนปิดงาน
 

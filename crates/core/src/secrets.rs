@@ -127,6 +127,7 @@ const MANAGED: &[ProviderKind] = &[
     ProviderKind::DashScope,
     ProviderKind::QwenCloud,
     ProviderKind::Sis,
+    ProviderKind::SisHub,
     ProviderKind::OllamaCloud,
     ProviderKind::ZAi,
     ProviderKind::AzureAIFoundry,
@@ -319,6 +320,7 @@ pub fn set(provider: &str, key: &str) -> Result<()> {
     if resolved_backend() == Backend::Dotenv {
         return Err(Error::Config("keychain disabled by user preference".into()));
     }
+    crate::secret_redact::register(provider, key);
     let mut map = read_bundle();
     map.insert(provider.to_string(), key.to_string());
     write_bundle(&map)

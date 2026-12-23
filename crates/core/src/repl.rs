@@ -715,6 +715,13 @@ pub enum SlashCommand {
     KmsReindex(String),
     /// `/kms trash <name>` — what dev-plan/64 P3.1 has kept.
     KmsTrash(String),
+    /// dev-plan/77 M2: `/kms retention <name> [<days>|off|default]`.
+    KmsRetention {
+        name: String,
+        set: Option<String>,
+    },
+    /// dev-plan/77 M3: `/kms forget <term> [--yes] [--purge]`.
+    KmsForget(String),
     /// `/kms restore <name> [page]` — a page's newest kept version, or,
     /// with no page, a dropped KMS.
     KmsRestore {
@@ -3316,7 +3323,7 @@ fn parse_goal_start_args(rest: &str) -> SlashCommand {
 /// A KMS name may contain spaces — the sidebar happily creates
 /// "Age of Abundance" — so a subcommand that takes two names, or a name
 /// plus flags, cannot just `split_whitespace()` and hope.
-fn split_slash_args(rest: &str) -> Vec<String> {
+pub(crate) fn split_slash_args(rest: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
@@ -3699,6 +3706,25 @@ fn parse_kms_subcommand(args: &str) -> SlashCommand {
                 SlashCommand::Unknown("usage: /kms trash <name>".into())
             } else {
                 SlashCommand::KmsTrash(whole_name(rest))
+            }
+        }
+        "retention" => {
+            if rest.is_empty() {
+                SlashCommand::Unknown("usage: /kms retention <name> [<days>|off|default]".into())
+            } else {
+                let (name, set) = split_kms_name(rest);
+                let set = set.trim();
+                SlashCommand::KmsRetention {
+                    name,
+                    set: (!set.is_empty()).then(|| set.to_string()),
+                }
+            }
+        }
+        "forget" => {
+            if rest.is_empty() {
+                SlashCommand::Unknown("usage: /kms forget <term> [--yes] [--purge]".into())
+            } else {
+                SlashCommand::KmsForget(rest.to_string())
             }
         }
         "restore" | "undelete" | "undrop" => {
@@ -4451,6 +4477,8 @@ pub fn built_in_commands() -> &'static [BuiltInCommand] {
         BuiltInCommand { name: "kms verify",  description: "Re-check claims against their sources; --llm also audits each page", category: "Knowledge base", usage: "NAME [--llm] [--ground] [--fix] [--page SLUG] [--stale-days N]" },
         BuiltInCommand { name: "kms lint",    description: "Structural check: broken links, uncited archives, unfinished pages", category: "Knowledge base", usage: "NAME" },
         BuiltInCommand { name: "kms trash",   description: "List versions kept from overwrites and deletes", category: "Knowledge base", usage: "NAME" },
+        BuiltInCommand { name: "kms retention", description: "Show or set how many days pages are kept", category: "Knowledge base", usage: "NAME [DAYS|off|default]" },
+        BuiltInCommand { name: "kms forget",  description: "Find every page that mentions a name or number, then move it to the trash", category: "Knowledge base", usage: "TERM [--yes] [--purge]" },
         BuiltInCommand { name: "kms restore", description: "Bring back a deleted page, or a dropped knowledge base", category: "Knowledge base", usage: "NAME [PAGE]" },
         BuiltInCommand { name: "kms entry",   description: "Show or set the page a reader lands on",    category: "Knowledge base", usage: "NAME [--set SLUG|--clear]" },
         BuiltInCommand { name: "kms link",    description: "Propose cross-links between pages",         category: "Knowledge base", usage: "NAME" },
@@ -5404,6 +5432,22 @@ pub fn build_provider(config: &AppConfig) -> Result<Arc<dyn Provider>> {
                 OpenAIProvider::new(key)
                     .with_base_url(url)
                     .with_strip_model_prefix("moonshot/"),
+            ))
+        }
+        ProviderKind::SisHub => {
+            // SIS Hub Gateway — OpenAI-compatible, one URL for every
+            // customer; SIS_HUB_BASE_URL overrides it (e.g. a test gateway).
+            let (key, url) = compat_endpoint(
+                config,
+                kind,
+                "SIS_HUB_BASE_URL",
+                "https://gateway.sisthai.com/v1",
+                api_key,
+            );
+            Ok(Arc::new(
+                OpenAIProvider::new(key)
+                    .with_base_url(url)
+                    .with_strip_model_prefix("sis-hub/"),
             ))
         }
         ProviderKind::XAi => {
@@ -6410,7 +6454,15 @@ pub async fn run_print_mode_opts(
             session.provider_session_id = provider_sid;
         }
         match store.save(&mut session) {
-            Ok(_) => eprintln!("[session] saved {}", session.id),
+            Ok(_) => {
+                eprintln!("[session] saved {}", session.id);
+                // dev-plan/78 C5: the caller (a mail run) keeps the thread's session.
+                if let Ok(p) = std::env::var("THCLAWS_PRINT_SESSION_OUT") {
+                    if !p.is_empty() {
+                        let _ = std::fs::write(p, &session.id);
+                    }
+                }
+            }
             Err(e) => eprintln!("[session] save failed: {e}"),
         }
     }
@@ -6947,6 +6999,7 @@ pub async fn run_repl(mut config: AppConfig) -> Result<()> {
         "TeamTaskList",
         "TeamTaskClaim",
         "TeamTaskComplete",
+        "TeamTaskReview",
     ]
     .into_iter()
     .collect();
@@ -7073,11 +7126,15 @@ pub async fn run_repl(mut config: AppConfig) -> Result<()> {
                         }
                     })
                     .collect();
-                let lead_text = crate::prompts::render_named(
+                let mut lead_text = crate::prompts::render_named(
                     "lead",
                     crate::prompts::defaults::LEAD,
                     &[("members", &members.join(", "))],
                 );
+                lead_text.push_str(&crate::team::mode_prompt(
+                    &crate::team::Mailbox::default_dir(),
+                    true,
+                ));
                 system.push_str(&lead_text);
                 // Track so refresh_repl_system_prompt re-applies the
                 // lead rules after any mid-session rebuild.
@@ -7255,7 +7312,7 @@ pub async fn run_repl(mut config: AppConfig) -> Result<()> {
             .to_string();
 
         // Inject team communication rules (matches Claude Code's TEAMMATE_SYSTEM_PROMPT_ADDENDUM).
-        let team_rules = crate::prompts::render_named(
+        let mut team_rules = crate::prompts::render_named(
             "agent_team",
             crate::prompts::defaults::AGENT_TEAM,
             &[
@@ -7266,6 +7323,12 @@ pub async fn run_repl(mut config: AppConfig) -> Result<()> {
                 ("worktree_rules", &worktree_rules),
             ],
         );
+        team_rules.push_str(&crate::team::mode_prompt(
+            &std::env::var("THCLAWS_TEAM_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|_| crate::team::Mailbox::default_dir()),
+            false,
+        ));
         agent.append_system(&team_rules);
         // Mirror role-text comment above: keep local `system` and
         // system_addendum in sync with agent.system so model swap +
@@ -7279,11 +7342,12 @@ pub async fn run_repl(mut config: AppConfig) -> Result<()> {
         mailbox.init_agent(agent_name).unwrap_or(());
 
         // Output log file for GUI Team tab to read.
+        // Append: SpawnTeammate truncated it, and anything the process wrote
+        // to stderr before this point is already in it.
         let log_path = mailbox.output_log_path(agent_name);
         let mut log_file = std::fs::OpenOptions::new()
             .create(true)
-            .write(true)
-            .truncate(true)
+            .append(true)
             .open(&log_path)
             .ok();
 
@@ -11342,6 +11406,16 @@ pub async fn run_repl(mut config: AppConfig) -> Result<()> {
                     Ok(msg) => println!("{COLOR_DIM}{msg}{COLOR_RESET}"),
                     Err(e) => println!("{COLOR_YELLOW}/kms trash: {e}{COLOR_RESET}"),
                 },
+                SlashCommand::KmsRetention { name, set } => {
+                    match crate::kms_retention::apply_retention(&name, set.as_deref()) {
+                        Ok(msg) => println!("{COLOR_GREEN}{msg}{COLOR_RESET}"),
+                        Err(e) => println!("{COLOR_YELLOW}/kms retention: {e}{COLOR_RESET}"),
+                    }
+                }
+                SlashCommand::KmsForget(args) => match crate::kms_retention::apply_forget(&args) {
+                    Ok(msg) => println!("{COLOR_GREEN}{msg}{COLOR_RESET}"),
+                    Err(e) => println!("{COLOR_YELLOW}/kms forget: {e}{COLOR_RESET}"),
+                },
                 SlashCommand::KmsRestore { name, page } => {
                     match crate::kms_trash::apply_restore(&name, page.as_deref()) {
                         Ok(msg) => println!("{COLOR_GREEN}{msg}{COLOR_RESET}"),
@@ -15354,6 +15428,24 @@ mod tests {
         assert_eq!(
             parse_slash("/kms use notes"),
             Some(SlashCommand::KmsUse("notes".into()))
+        );
+        assert_eq!(
+            parse_slash("/kms retention self_learn 90"),
+            Some(SlashCommand::KmsRetention {
+                name: "self_learn".into(),
+                set: Some("90".into()),
+            })
+        );
+        assert_eq!(
+            parse_slash("/kms retention self_learn"),
+            Some(SlashCommand::KmsRetention {
+                name: "self_learn".into(),
+                set: None,
+            })
+        );
+        assert_eq!(
+            parse_slash("/kms forget บริษัทฟ้าใส --yes"),
+            Some(SlashCommand::KmsForget("บริษัทฟ้าใส --yes".into()))
         );
         assert_eq!(
             parse_slash("/kms off notes"),

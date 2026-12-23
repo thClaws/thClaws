@@ -73,6 +73,10 @@ export function BrowserView({ active }: { active: boolean }) {
   // clickable/typeable — every action routes through the allowlisted
   // `browser_input_call` arm and refreshes the screenshot.
   const [takeover, setTakeover] = useState(false);
+  // dev-plan/78 C3b: the agent asked a person to do one step here and its
+  // turn is waiting for the hand-back.
+  const [handoff, setHandoff] = useState<{ id: number; reason: string } | null>(null);
+  const [handoffNote, setHandoffNote] = useState("");
   // slice 3: live CDP screencast — frames stream in while takeover is
   // on and the engine owns the browser; falls back to screenshots.
   const [live, setLive] = useState(false);
@@ -381,6 +385,16 @@ export function BrowserView({ active }: { active: boolean }) {
 
   useEffect(() => {
     const unsub = subscribe((msg: IPCMessage) => {
+      if (msg.type === "browser_handoff") {
+        if (msg.active && typeof msg.reason === "string") {
+          setHandoff({ id: Number(msg.id) || 0, reason: msg.reason });
+          setTakeover(true);
+        } else {
+          setHandoff(null);
+          setHandoffNote("");
+        }
+        return;
+      }
       if (msg.type === "browser_status") {
         setStatus({
           enabled: Boolean(msg.enabled),
@@ -392,6 +406,13 @@ export function BrowserView({ active }: { active: boolean }) {
           chromium_found: Boolean(msg.chromium_found),
           viewport: typeof msg.viewport === "string" ? msg.viewport : "",
         });
+        const h = msg.handoff as { id?: number; reason?: string } | null | undefined;
+        if (h && typeof h.reason === "string") {
+          setHandoff({ id: Number(h.id) || 0, reason: h.reason });
+          setTakeover(true);
+        } else {
+          setHandoff(null);
+        }
         return;
       }
       if (msg.type === "browser_screenshot") {
@@ -656,6 +677,39 @@ export function BrowserView({ active }: { active: boolean }) {
     <div className="h-full flex gap-3 p-4 overflow-hidden">
       {/* ── Main column: status + screenshot + activity ── */}
       <div className="flex-1 min-w-0 flex flex-col gap-3 overflow-hidden">
+        {handoff && (
+          <div
+            className="rounded-lg border-2 p-3 shrink-0 flex flex-col gap-2"
+            style={{ borderColor: "#d97706", background: "var(--bg-secondary)" }}
+          >
+            <div className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
+              🖐 The agent needs you for this step
+            </div>
+            <div className="text-sm whitespace-pre-wrap" style={{ color: "var(--text-primary)" }}>
+              {handoff.reason}
+            </div>
+            <div className="flex gap-2 items-center">
+              <input
+                value={handoffNote}
+                onChange={(e) => setHandoffNote(e.target.value)}
+                placeholder="Note for the agent (optional)"
+                className="flex-1 min-w-0 text-xs px-2 py-1 rounded border"
+                style={{
+                  borderColor: "var(--border)",
+                  background: "var(--bg-primary)",
+                  color: "var(--text-primary)",
+                }}
+              />
+              <button
+                onClick={() => send({ type: "browser_handback", note: handoffNote })}
+                className="text-xs px-3 py-1 rounded font-medium"
+                style={{ background: "#d97706", color: "white" }}
+              >
+                Hand back to the agent
+              </button>
+            </div>
+          </div>
+        )}
         <div
           className="rounded-lg border p-3 shrink-0"
           style={{ borderColor: "var(--border)", background: "var(--bg-secondary)" }}

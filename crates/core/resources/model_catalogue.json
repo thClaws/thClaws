@@ -1,7 +1,7 @@
 {
   "schema": 4,
   "source": "baseline 2026-06-10 — pricing synced from LiteLLM (github.com/BerriAI/litellm)",
-  "fetched_at": "2026-12-02T00:00:00Z",
+  "fetched_at": "2026-12-20T00:00:00Z",
   "providers": {
     "anthropic": {
       "list_url": "https://api.anthropic.com/v1/models",
@@ -586,6 +586,14 @@
             "pct": 50
           }
         },
+        "dashscope/deepseek-v4.1-flash-1214": {
+          "context": 262144,
+          "source": "https://dashscope.aliyuncs.com/compatible-mode/v1/models (context unverified) + manual:deepseek-v4.1-flash-1214",
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 0.3,
+          "output_per_mtok": 1.2,
+          "cached_input_per_mtok": 0.03
+        },
         "dashscope/glm-5.1": {
           "context": 204800,
           "source": "https://dashscope.aliyuncs.com/compatible-mode/v1/models (context: openrouter /api/v1/models via bare id) + manual:glm-5.1",
@@ -623,6 +631,13 @@
           "source": "https://dashscope.aliyuncs.com/compatible-mode/v1/models (context unverified)",
           "verified_at": "2026-09-28",
           "tier_billed": true
+        },
+        "dashscope/glm-5.4": {
+          "context": 262144,
+          "source": "https://dashscope.aliyuncs.com/compatible-mode/v1/models (context unverified) + manual:glm-5.4",
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 0.86,
+          "output_per_mtok": 3.154
         },
         "dashscope/happyhorse-1.0-i2v": {
           "chat": false,
@@ -800,11 +815,11 @@
         },
         "dashscope/qwen-plus": {
           "context": 129024,
-          "source": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models (context: litellm:dashscope/qwen-plus) + litellm:dashscope/qwen-plus",
-          "verified_at": "2026-08-10",
-          "input_per_mtok": 0.4,
-          "output_per_mtok": 1.2,
-          "cached_input_per_mtok": 0.08
+          "source": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models (context: litellm:dashscope/qwen-plus) + manual:qwen-plus",
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 1.2,
+          "output_per_mtok": 3.6,
+          "cached_input_per_mtok": 0.24
         },
         "dashscope/qwen-plus-2025-01-25": {
           "context": 129024,
@@ -1741,6 +1756,13 @@
           "verified_at": "2026-09-22",
           "chat": false
         },
+        "dashscope/qwen4-35b-a3b": {
+          "context": 262144,
+          "source": "https://dashscope.aliyuncs.com/compatible-mode/v1/models (context unverified) + manual:qwen4-35b-a3b",
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 0.06,
+          "output_per_mtok": 0.36
+        },
         "dashscope/qwen4-max": {
           "context": 991808,
           "source": "https://dashscope.aliyuncs.com/compatible-mode/v1/models + litellm:qwen4-max",
@@ -2203,6 +2225,14 @@
           "input_per_mtok": 4.0,
           "output_per_mtok": 20.0
         },
+        "gemini-4-helium": {
+          "context": 1000000,
+          "source": "https://generativelanguage.googleapis.com/v1beta/models (context unverified) + manual:gemini-4-helium",
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 1.5,
+          "output_per_mtok": 7.5,
+          "cached_input_per_mtok": 0.075
+        },
         "gemini-4-hydrogen": {
           "context": 1048576,
           "source": "https://generativelanguage.googleapis.com/v1beta/models + litellm:gemini-4-hydrogen",
@@ -2245,10 +2275,24 @@
             "high"
           ]
         },
+        "gemini-helium": {
+          "context": 1048576,
+          "source": "https://generativelanguage.googleapis.com/v1beta/models + litellm:gemini-helium",
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 1.5,
+          "output_per_mtok": 7.5
+        },
         "gemini-nano-banana-2.1": {
           "context": 131072,
           "source": "https://generativelanguage.googleapis.com/v1beta/models + litellm:gemini-nano-banana-2.1",
           "verified_at": "2026-10-19",
+          "input_per_mtok": 1.5,
+          "output_per_mtok": 7.5
+        },
+        "gemini-nano-banana-3": {
+          "context": 131072,
+          "source": "https://generativelanguage.googleapis.com/v1beta/models + litellm:gemini-nano-banana-3",
+          "verified_at": "2026-12-20",
           "input_per_mtok": 1.5,
           "output_per_mtok": 7.5
         },
@@ -2294,6 +2338,13 @@
           "source": "https://generativelanguage.googleapis.com/v1beta/models (context unverified)",
           "verified_at": "2026-08-03",
           "chat": false
+        },
+        "gemini-transcribe-1": {
+          "context": 1048576,
+          "source": "https://generativelanguage.googleapis.com/v1beta/models + litellm:gemini-transcribe-1",
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 1.25,
+          "output_per_mtok": 7.5
         }
       }
     },
@@ -2301,6 +2352,14 @@
       "list_url": "https://api.minimax.io/v1/models",
       "default_context": 200000,
       "models": {
+        "minimax/DeepSeek-Flash": {
+          "context": 200000,
+          "source": "https://api.minimax.io/v1/models (context unverified) + manual:DeepSeek-Flash",
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 0.3,
+          "output_per_mtok": 1.2,
+          "cached_input_per_mtok": 0.006
+        },
         "minimax/MiniMax-M2": {
           "context": 204800,
           "max_output": 131072,
@@ -2375,6 +2434,22 @@
           "note": "hidden: no official price yet (new in the 2026-10-22 refresh); unhide once priced",
           "input_per_mtok": 0.15,
           "output_per_mtok": 0.6
+        },
+        "minimax/MiniMax-M4": {
+          "context": 200000,
+          "source": "https://api.minimax.io/v1/models (context unverified) + manual:MiniMax-M4",
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 0.8,
+          "output_per_mtok": 3.1,
+          "cached_input_per_mtok": 0.05
+        },
+        "minimax/MiniMax-M4-Highspeed": {
+          "context": 200000,
+          "source": "https://api.minimax.io/v1/models (context unverified) + manual:MiniMax-M4-Highspeed",
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 1.6,
+          "output_per_mtok": 6.2,
+          "cached_input_per_mtok": 0.1
         },
         "minimax/speech-02-hd": {
           "chat": false,
@@ -2689,6 +2764,11 @@
           "source": "https://integrate.api.nvidia.com/v1/models (context unverified)",
           "verified_at": "2026-06-04"
         },
+        "nvidia/nvidia/nemotron-3.5-decision-8b": {
+          "context": 131072,
+          "source": "https://integrate.api.nvidia.com/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
+        },
         "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b": {
           "context": 262144,
           "source": "https://integrate.api.nvidia.com/v1/models (context: models.dev:nvidia/nemotron-3.5-lightning-30b-a3b)",
@@ -2759,10 +2839,20 @@
           "source": "https://integrate.api.nvidia.com/v1/models (context: models.dev:openai/gpt-oss-20b)",
           "verified_at": "2026-05-04"
         },
+        "nvidia/perplexity-ai/pplx-decider-v1.3": {
+          "context": 131072,
+          "source": "https://integrate.api.nvidia.com/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
+        },
         "nvidia/poolside/laguna-xs-2.1": {
           "context": 262144,
           "source": "https://integrate.api.nvidia.com/v1/models (context: models.dev:poolside/laguna-xs-2.1)",
           "verified_at": "2026-07-17"
+        },
+        "nvidia/qwen/qwen4-35b-a3b": {
+          "context": 131072,
+          "source": "https://integrate.api.nvidia.com/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
         },
         "nvidia/snowflake/arctic-embed-l": {
           "context": 131072,
@@ -2773,6 +2863,16 @@
           "context": 131072,
           "source": "https://integrate.api.nvidia.com/v1/models (context unverified)",
           "verified_at": "2026-10-19"
+        },
+        "nvidia/thinkingmachines/inkling-2-mini": {
+          "context": 131072,
+          "source": "https://integrate.api.nvidia.com/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
+        },
+        "nvidia/thinkingmachines/inkling-2-small": {
+          "context": 131072,
+          "source": "https://integrate.api.nvidia.com/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
         },
         "nvidia/writer/palmyra-creative-122b": {
           "context": 131072,
@@ -2824,6 +2924,11 @@
           "source": "https://ollama.com/v1/models (context unverified)",
           "verified_at": "2026-10-19"
         },
+        "ollama-cloud/clef-2:35b-a3b": {
+          "context": 262144,
+          "source": "https://ollama.com/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
+        },
         "ollama-cloud/clef:27b": {
           "context": 262144,
           "source": "https://ollama.com/v1/models (context unverified)",
@@ -2844,6 +2949,16 @@
           "source": "https://ollama.com/v1/models (context unverified)",
           "verified_at": "2026-10-19"
         },
+        "ollama-cloud/deepseek-v4.1-flash:1214": {
+          "context": 262144,
+          "source": "https://ollama.com/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
+        },
+        "ollama-cloud/ergo": {
+          "context": 262144,
+          "source": "https://ollama.com/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
+        },
         "ollama-cloud/gemma4:31b": {
           "context": 262144,
           "source": "https://ollama.com/v1/models (context: models.dev:gemma4:31b)",
@@ -2863,6 +2978,11 @@
           "context": 1000000,
           "source": "https://ollama.com/v1/models (context: models.dev:glm-5.3-flash)",
           "verified_at": "2026-08-28"
+        },
+        "ollama-cloud/glm-5.4": {
+          "context": 262144,
+          "source": "https://ollama.com/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
         },
         "ollama-cloud/gpt-oss:120b": {
           "context": 131072,
@@ -3500,6 +3620,13 @@
           "input_per_mtok": 0.1,
           "output_per_mtok": 0.5
         },
+        "gpt-6-luna-healthcare": {
+          "context": 922000,
+          "source": "https://api.openai.com/v1/models + litellm:gpt-6-luna-healthcare",
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 0.1,
+          "output_per_mtok": 0.5
+        },
         "gpt-6-sol": {
           "context": 922000,
           "source": "https://api.openai.com/v1/models + litellm:gpt-6-sol",
@@ -3525,6 +3652,13 @@
           "context": 922000,
           "source": "https://api.openai.com/v1/models + litellm:gpt-6.1-terra",
           "verified_at": "2026-10-28",
+          "input_per_mtok": 1.0,
+          "output_per_mtok": 5.0
+        },
+        "gpt-6.1-terra-healthcare": {
+          "context": 922000,
+          "source": "https://api.openai.com/v1/models + litellm:gpt-6.1-terra-healthcare",
+          "verified_at": "2026-12-20",
           "input_per_mtok": 1.0,
           "output_per_mtok": 5.0
         },
@@ -3555,6 +3689,20 @@
           "verified_at": "2026-11-26",
           "input_per_mtok": 2.0,
           "output_per_mtok": 10.0
+        },
+        "gpt-6.3-astra": {
+          "context": 922000,
+          "source": "https://api.openai.com/v1/models + litellm:gpt-6.3-astra",
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 8.0,
+          "output_per_mtok": 40.0
+        },
+        "gpt-6.3-astra-healthcare": {
+          "context": 922000,
+          "source": "https://api.openai.com/v1/models + litellm:gpt-6.3-astra-healthcare",
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 8.0,
+          "output_per_mtok": 40.0
         },
         "gpt-image-2": {
           "source": "manual:https://platform.openai.com/docs/pricing",
@@ -4038,15 +4186,25 @@
           "input_per_mtok": 1.0,
           "output_per_mtok": 3.0
         },
+        "amazon/ergo-1.0:tee": {
+          "context": 1048576,
+          "max_output": 131072,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.85,
+          "output_per_mtok": 2.65
+        },
         "amazon/nova-2-lite-v1": {
           "context": 1000000,
           "max_output": 65535,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-06-10",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.3,
-          "output_per_mtok": 2.5
+          "input_per_mtok": 0.33,
+          "output_per_mtok": 2.75
         },
         "amazon/nova-lite-v1": {
           "context": 300000,
@@ -4068,16 +4226,6 @@
           "input_per_mtok": 0.035,
           "output_per_mtok": 0.14
         },
-        "amazon/nova-premier-v1": {
-          "context": 1000000,
-          "max_output": 32000,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-06-10",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 2.5,
-          "output_per_mtok": 12.5
-        },
         "amazon/nova-pro-v1": {
           "context": 300000,
           "max_output": 5120,
@@ -4087,16 +4235,6 @@
           "chat": true,
           "input_per_mtok": 0.8,
           "output_per_mtok": 3.2
-        },
-        "anthracite-org/magnum-v4-72b": {
-          "context": 16384,
-          "max_output": 2048,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-09-04",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 2.5,
-          "output_per_mtok": 5.0
         },
         "anthropic/claude-fable-5": {
           "context": 1000000,
@@ -4274,15 +4412,15 @@
           "input_per_mtok": 2.0,
           "output_per_mtok": 10.0
         },
-        "baidu/ernie-5.5-flash-preview:free": {
+        "baidu/ernie-5.5-flash-preview": {
           "context": 1024000,
           "max_output": 921600,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-11-12",
-          "free": true,
+          "verified_at": "2026-12-20",
+          "free": false,
           "chat": true,
-          "input_per_mtok": 0.0,
-          "output_per_mtok": 0.0
+          "input_per_mtok": 0.28,
+          "output_per_mtok": 1.13
         },
         "baidu/ernie-light-dt-1.0-intl": {
           "context": 1024000,
@@ -4426,11 +4564,11 @@
         "deepseek/deepseek-r1-0528": {
           "context": 163840,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
           "input_per_mtok": 0.5,
-          "output_per_mtok": 2.18
+          "output_per_mtok": 2.15
         },
         "deepseek/deepseek-v3.1-terminus": {
           "context": 163840,
@@ -4465,21 +4603,21 @@
           "context": 1048576,
           "max_output": 384000,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.12,
-          "output_per_mtok": 0.17
+          "input_per_mtok": 0.09,
+          "output_per_mtok": 0.18
         },
         "deepseek/deepseek-v4-flash-0731": {
           "context": 1048576,
           "max_output": 384000,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.0456,
-          "output_per_mtok": 0.27
+          "input_per_mtok": 0.06,
+          "output_per_mtok": 0.18
         },
         "deepseek/deepseek-v4-flash-vision-exp": {
           "context": 1048576,
@@ -4495,40 +4633,70 @@
           "context": 1048576,
           "max_output": 384000,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.79444,
-          "output_per_mtok": 1.5581
+          "input_per_mtok": 0.881228,
+          "output_per_mtok": 1.5082
         },
         "deepseek/deepseek-v4-pro-0813": {
           "context": 1048576,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.111,
-          "output_per_mtok": 4.3
+          "input_per_mtok": 0.66,
+          "output_per_mtok": 1.98
         },
         "deepseek/deepseek-v4.1-flash": {
           "context": 1048576,
           "max_output": 384000,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.051,
+          "input_per_mtok": 0.05,
           "output_per_mtok": 0.48
         },
         "deepseek/deepseek-v4.1-flash-1017": {
           "context": 1048576,
           "max_output": 393216,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.02,
-          "output_per_mtok": 0.2
+          "input_per_mtok": 0.098,
+          "output_per_mtok": 0.294
+        },
+        "deepseek/deepseek-v4.1-flash-1017:tee": {
+          "context": 1048576,
+          "max_output": 943718,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.3,
+          "output_per_mtok": 1.2
+        },
+        "deepseek/deepseek-v4.1-flash-1214": {
+          "context": 1048576,
+          "max_output": 943718,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.034,
+          "output_per_mtok": 0.6
+        },
+        "deepseek/deepseek-v4.1-flash-1214:tee": {
+          "context": 1048576,
+          "max_output": 393216,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.55,
+          "output_per_mtok": 1.4
         },
         "elorian/glimpse": {
           "context": 262144,
@@ -4778,11 +4946,31 @@
           "input_per_mtok": 3.0,
           "output_per_mtok": 15.0
         },
+        "google/gemini-helium": {
+          "context": 1048576,
+          "max_output": 65536,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 1.5,
+          "output_per_mtok": 7.5
+        },
         "google/gemini-nano-banana-2.1": {
           "context": 65536,
           "max_output": 58982,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
           "verified_at": "2026-10-19",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 1.5,
+          "output_per_mtok": 7.5
+        },
+        "google/gemini-nano-banana-3": {
+          "context": 131072,
+          "max_output": 65536,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
           "input_per_mtok": 1.5,
@@ -4849,11 +5037,11 @@
         "google/gemma-4-26b-a4b-it": {
           "context": 262144,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-11-24",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.09,
-          "output_per_mtok": 0.3
+          "input_per_mtok": 0.05625,
+          "output_per_mtok": 0.16875
         },
         "google/gemma-4-26b-a4b-it:free": {
           "context": 262144,
@@ -4864,6 +5052,16 @@
           "chat": true,
           "input_per_mtok": 0.0,
           "output_per_mtok": 0.0
+        },
+        "google/gemma-4-26b-a4b-it:tee": {
+          "context": 262144,
+          "max_output": 235929,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.032,
+          "output_per_mtok": 0.117
         },
         "google/gemma-4-31b-it": {
           "context": 262144,
@@ -4883,6 +5081,16 @@
           "chat": true,
           "input_per_mtok": 0.0,
           "output_per_mtok": 0.0
+        },
+        "google/gemma-4-31b-it:tee": {
+          "context": 262144,
+          "max_output": 235929,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.096,
+          "output_per_mtok": 0.296
         },
         "google/lyria-3-clip-preview": {
           "context": 1048576,
@@ -4904,15 +5112,25 @@
           "input_per_mtok": 0.0,
           "output_per_mtok": 0.0
         },
+        "google/lyria-4": {
+          "context": 1048576,
+          "max_output": 65536,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": true,
+          "chat": true,
+          "input_per_mtok": 0.0,
+          "output_per_mtok": 0.0
+        },
         "gryphe/mythomax-l2-13b": {
           "context": 4096,
           "max_output": 4096,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-11-24",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.3,
-          "output_per_mtok": 0.5
+          "input_per_mtok": 0.08,
+          "output_per_mtok": 0.11
         },
         "ibm-granite/granite-4.2-8b": {
           "context": 131072,
@@ -4934,16 +5152,6 @@
           "input_per_mtok": 0.021,
           "output_per_mtok": 0.063
         },
-        "inclusionai/ling-3.0-flash-vl": {
-          "context": 131072,
-          "max_output": 32768,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-10-19",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 0.06,
-          "output_per_mtok": 0.18
-        },
         "inclusionai/ling-3.1-flash": {
           "context": 262144,
           "max_output": 32768,
@@ -4964,15 +5172,25 @@
           "input_per_mtok": 0.5,
           "output_per_mtok": 1.0
         },
+        "inclusionai/ling-3.2-flash": {
+          "context": 262144,
+          "max_output": 235929,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.3,
+          "output_per_mtok": 0.9
+        },
         "inclusionai/lingsante-3.1-air-vl": {
           "context": 131072,
           "max_output": 32768,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.06,
-          "output_per_mtok": 0.18
+          "input_per_mtok": 0.12,
+          "output_per_mtok": 0.36
         },
         "inference-net/schematron-v2-small": {
           "context": 128000,
@@ -4993,6 +5211,16 @@
           "chat": true,
           "input_per_mtok": 0.03,
           "output_per_mtok": 0.15
+        },
+        "juice/juice-1": {
+          "context": 32000,
+          "max_output": 28800,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 3.2,
+          "output_per_mtok": 17.6
         },
         "kt/midm-k-3.0-pro": {
           "context": 261795,
@@ -5033,16 +5261,6 @@
           "chat": true,
           "input_per_mtok": 0.0,
           "output_per_mtok": 0.0
-        },
-        "mancer/weaver": {
-          "context": 8000,
-          "max_output": 2000,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-11-12",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 0.3,
-          "output_per_mtok": 0.5
         },
         "meta-llama/llama-3.1-70b-instruct": {
           "context": 131072,
@@ -5121,14 +5339,34 @@
           "input_per_mtok": 0.1,
           "output_per_mtok": 0.5
         },
+        "meta/muse-ember-1.1": {
+          "context": 1048576,
+          "max_output": 943718,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.07,
+          "output_per_mtok": 0.35
+        },
+        "meta/muse-glimmer-1.5": {
+          "context": 1048576,
+          "max_output": 943718,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.3,
+          "output_per_mtok": 1.2
+        },
         "meta/muse-glimmer-30b": {
           "context": 131072,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.25,
-          "output_per_mtok": 1.1
+          "input_per_mtok": 0.3,
+          "output_per_mtok": 1.2
         },
         "meta/muse-spark-1.1": {
           "context": 1048576,
@@ -5148,15 +5386,6 @@
           "input_per_mtok": 1.25,
           "output_per_mtok": 4.25
         },
-        "meta/muse-spark-1.2-contributor": {
-          "context": 1048576,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-08-22",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 0.1,
-          "output_per_mtok": 0.2
-        },
         "meta/muse-spark-1.3": {
           "context": 1048576,
           "max_output": 943718,
@@ -5166,16 +5395,6 @@
           "chat": true,
           "input_per_mtok": 1.25,
           "output_per_mtok": 4.25
-        },
-        "meta/muse-spark-1.3-contributor": {
-          "context": 1048576,
-          "max_output": 943718,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-09-04",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 0.1,
-          "output_per_mtok": 0.2
         },
         "meta/muse-spark-open": {
           "context": 1048576,
@@ -5230,21 +5449,31 @@
           "context": 1048576,
           "max_output": 512000,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-11-24",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.23,
-          "output_per_mtok": 0.96
+          "input_per_mtok": 0.3,
+          "output_per_mtok": 1.2
         },
         "minimax/minimax-m3.1-flash": {
           "context": 1048576,
           "max_output": 524288,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.11,
-          "output_per_mtok": 0.44
+          "input_per_mtok": 0.15,
+          "output_per_mtok": 0.6
+        },
+        "minimax/minimax-m4": {
+          "context": 1048576,
+          "max_output": 524288,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.8,
+          "output_per_mtok": 3.1
         },
         "mistralai/codestral-2508": {
           "context": 256000,
@@ -5254,16 +5483,6 @@
           "chat": true,
           "input_per_mtok": 0.3,
           "output_per_mtok": 0.9
-        },
-        "mistralai/devstral-2512": {
-          "context": 262144,
-          "max_output": 209715,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-09-25",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 0.4,
-          "output_per_mtok": 2.0
         },
         "mistralai/ministral-14b-2512": {
           "context": 262144,
@@ -5292,23 +5511,25 @@
           "input_per_mtok": 0.15,
           "output_per_mtok": 0.15
         },
-        "mistralai/mistral-large": {
-          "context": 128000,
-          "source": "https://openrouter.ai/api/v1/models (context: openrouter /v1/models) + api:openrouter",
-          "verified_at": "2026-06-10",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 2.0,
-          "output_per_mtok": 6.0
-        },
-        "mistralai/mistral-large-2407": {
-          "context": 131072,
+        "mistralai/mistral-5-flash": {
+          "context": 1048576,
+          "max_output": 262144,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-06-10",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 2.0,
-          "output_per_mtok": 6.0
+          "input_per_mtok": 0.084,
+          "output_per_mtok": 0.24
+        },
+        "mistralai/mistral-5-nano": {
+          "context": 1048576,
+          "max_output": 262144,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.042,
+          "output_per_mtok": 0.12
         },
         "mistralai/mistral-large-2512": {
           "context": 262144,
@@ -5348,15 +5569,6 @@
           "input_per_mtok": 0.029,
           "output_per_mtok": 0.03
         },
-        "mistralai/mistral-saba": {
-          "context": 32768,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-06-10",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 0.2,
-          "output_per_mtok": 0.6
-        },
         "mistralai/mistral-small-24b-instruct-2501": {
           "context": 32768,
           "max_output": 16384,
@@ -5394,15 +5606,6 @@
           "input_per_mtok": 0.075,
           "output_per_mtok": 0.2
         },
-        "mistralai/mixtral-8x22b-instruct": {
-          "context": 65536,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-06-10",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 2.0,
-          "output_per_mtok": 6.0
-        },
         "mistralai/pixtral-large-2502": {
           "context": 128000,
           "max_output": 102400,
@@ -5421,16 +5624,6 @@
           "chat": true,
           "input_per_mtok": 0.1,
           "output_per_mtok": 0.3
-        },
-        "moonshotai/kimi-k2-0905": {
-          "context": 262144,
-          "max_output": 98304,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 0.6,
-          "output_per_mtok": 2.5
         },
         "moonshotai/kimi-k2.5": {
           "context": 262144,
@@ -5466,21 +5659,31 @@
         "moonshotai/kimi-k3": {
           "context": 1048576,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-11-06",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
           "input_per_mtok": 0.192,
-          "output_per_mtok": 16.0
+          "output_per_mtok": 15.9
         },
         "moonshotai/kimi-k3.1-pro": {
           "context": 1048576,
           "max_output": 943718,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.253,
-          "output_per_mtok": 8.8
+          "input_per_mtok": 0.207,
+          "output_per_mtok": 8.1
+        },
+        "moonshotai/kimi-k3:tee": {
+          "context": 1048576,
+          "max_output": 65535,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 1.85,
+          "output_per_mtok": 9.5
         },
         "morph/morph-v3-fast": {
           "context": 81920,
@@ -5511,6 +5714,16 @@
           "chat": true,
           "input_per_mtok": 0.3,
           "output_per_mtok": 1.2
+        },
+        "nex-agi/nex-ic": {
+          "context": 262144,
+          "max_output": 235929,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.6,
+          "output_per_mtok": 2.4
         },
         "nousresearch/hermes-4-405b": {
           "context": 131072,
@@ -5553,11 +5766,11 @@
           "context": 1000000,
           "max_output": 16384,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.5,
-          "output_per_mtok": 2.15
+          "input_per_mtok": 0.3,
+          "output_per_mtok": 1.2
         },
         "nvidia/nemotron-3-ultra-550b-a55b:free": {
           "context": 1000000,
@@ -5573,11 +5786,11 @@
           "context": 262144,
           "max_output": 131072,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.05,
-          "output_per_mtok": 0.16
+          "input_per_mtok": 0.02,
+          "output_per_mtok": 0.096
         },
         "nvidia/nemotron-3.5-lightning:free": {
           "context": 1000000,
@@ -5608,36 +5821,6 @@
           "chat": true,
           "input_per_mtok": 0.0,
           "output_per_mtok": 0.0
-        },
-        "openai/gpt-3.5-turbo-0613": {
-          "context": 4095,
-          "max_output": 4096,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-06-10",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 1.0,
-          "output_per_mtok": 2.0
-        },
-        "openai/gpt-3.5-turbo-16k": {
-          "context": 16385,
-          "max_output": 4096,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-06-10",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 3.0,
-          "output_per_mtok": 4.0
-        },
-        "openai/gpt-4": {
-          "context": 8191,
-          "max_output": 4096,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-06-10",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 30.0,
-          "output_per_mtok": 60.0
         },
         "openai/gpt-4.1": {
           "context": 1047576,
@@ -5746,16 +5929,6 @@
           "output_per_mtok": 10.0,
           "cached_input_per_mtok": 0.125
         },
-        "openai/gpt-5-image": {
-          "context": 400000,
-          "max_output": 128000,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-06-10",
-          "free": false,
-          "chat": false,
-          "input_per_mtok": 10.0,
-          "output_per_mtok": 10.0
-        },
         "openai/gpt-5-mini": {
           "context": 400000,
           "max_output": 128000,
@@ -5776,16 +5949,6 @@
           "input_per_mtok": 0.05,
           "output_per_mtok": 0.4,
           "cached_input_per_mtok": 0.005
-        },
-        "openai/gpt-5-pro": {
-          "context": 400000,
-          "max_output": 128000,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-06-10",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 15.0,
-          "output_per_mtok": 120.0
         },
         "openai/gpt-5.1": {
           "context": 400000,
@@ -6150,6 +6313,16 @@
           "input_per_mtok": 2.0,
           "output_per_mtok": 10.0
         },
+        "openai/gpt-6.3-astra": {
+          "context": 1050000,
+          "max_output": 128000,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 8.0,
+          "output_per_mtok": 40.0
+        },
         "openai/gpt-audio": {
           "context": 128000,
           "max_output": 16384,
@@ -6183,20 +6356,20 @@
         "openai/gpt-oss-120b": {
           "context": 131072,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.03,
-          "output_per_mtok": 0.187
+          "input_per_mtok": 0.037,
+          "output_per_mtok": 0.17
         },
         "openai/gpt-oss-20b": {
           "context": 131072,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.17,
-          "output_per_mtok": 0.36
+          "input_per_mtok": 0.03,
+          "output_per_mtok": 0.13
         },
         "openai/gpt-oss-safeguard-20b": {
           "context": 131072,
@@ -6207,27 +6380,6 @@
           "chat": true,
           "input_per_mtok": 0.17,
           "output_per_mtok": 0.36
-        },
-        "openai/o3": {
-          "context": 200000,
-          "max_output": 100000,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-06-10",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 2.0,
-          "output_per_mtok": 8.0,
-          "cached_input_per_mtok": 0.5
-        },
-        "openai/o3-pro": {
-          "context": 200000,
-          "max_output": 100000,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-06-10",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 20.0,
-          "output_per_mtok": 80.0
         },
         "openrouter/free": {
           "context": 200000,
@@ -6315,6 +6467,26 @@
           "input_per_mtok": 2.0,
           "output_per_mtok": 8.0
         },
+        "prime-intellect/intellect-4": {
+          "context": 1048576,
+          "max_output": 131072,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.1,
+          "output_per_mtok": 0.4
+        },
+        "prime-intellect/intellect-4:free": {
+          "context": 1048576,
+          "max_output": 131072,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": true,
+          "chat": true,
+          "input_per_mtok": 0.0,
+          "output_per_mtok": 0.0
+        },
         "prism-ml/ternary-bonsai-2-27b": {
           "context": 262144,
           "max_output": 32768,
@@ -6386,11 +6558,11 @@
         "qwen/qwen3-235b-a22b-2507": {
           "context": 262144,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-11-06",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.14,
-          "output_per_mtok": 0.8
+          "input_per_mtok": 0.09,
+          "output_per_mtok": 0.55
         },
         "qwen/qwen3-30b-a3b": {
           "context": 40960,
@@ -6435,11 +6607,11 @@
           "context": 160000,
           "max_output": 32768,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-11-24",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.07,
-          "output_per_mtok": 0.28
+          "input_per_mtok": 0.15,
+          "output_per_mtok": 0.6
         },
         "qwen/qwen3-coder-flash": {
           "context": 1000000,
@@ -6519,25 +6691,35 @@
           "input_per_mtok": 0.26,
           "output_per_mtok": 2.6
         },
+        "qwen/qwen3.5-27b:tee": {
+          "context": 262144,
+          "max_output": 235929,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.225,
+          "output_per_mtok": 1.88
+        },
         "qwen/qwen3.5-35b-a3b": {
           "context": 262144,
           "max_output": 65536,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-10-22",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.14,
-          "output_per_mtok": 1.0
+          "input_per_mtok": 0.065,
+          "output_per_mtok": 0.75
         },
         "qwen/qwen3.5-397b-a17b": {
           "context": 262144,
           "max_output": 65536,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-11-26",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.5,
-          "output_per_mtok": 3.6
+          "input_per_mtok": 0.45,
+          "output_per_mtok": 3.0
         },
         "qwen/qwen3.5-9b": {
           "context": 262144,
@@ -6582,11 +6764,21 @@
           "context": 262144,
           "max_output": 65536,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-11-12",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.32,
+          "input_per_mtok": 0.45,
           "output_per_mtok": 3.2
+        },
+        "qwen/qwen3.6-27b:tee": {
+          "context": 262144,
+          "max_output": 65536,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.31,
+          "output_per_mtok": 3.04
         },
         "qwen/qwen3.6-35b-a3b": {
           "context": 262144,
@@ -6668,6 +6860,16 @@
           "input_per_mtok": 0.06,
           "output_per_mtok": 1.96
         },
+        "qwen/qwen3.8-27b:tee": {
+          "context": 262144,
+          "max_output": 65536,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.075,
+          "output_per_mtok": 1.56
+        },
         "qwen/qwen3.8-flash": {
           "context": 1000000,
           "max_output": 131072,
@@ -6708,6 +6910,26 @@
           "input_per_mtok": 0.15,
           "output_per_mtok": 0.47
         },
+        "qwen/qwen4-35b-a3b": {
+          "context": 1048576,
+          "max_output": 65536,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.02,
+          "output_per_mtok": 0.15
+        },
+        "qwen/qwen4-35b-a3b:tee": {
+          "context": 1048576,
+          "max_output": 235929,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.029,
+          "output_per_mtok": 0.175
+        },
         "qwen/qwen4-max": {
           "context": 1000000,
           "max_output": 131072,
@@ -6722,17 +6944,17 @@
           "context": 262144,
           "max_output": 235929,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-11-24",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.15,
-          "output_per_mtok": 1.875
+          "input_per_mtok": 0.2,
+          "output_per_mtok": 2.5
         },
-        "recursive/flint-v1.0:free": {
+        "recursive/flint-v1.1:free": {
           "context": 262144,
           "max_output": 235929,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-10-22",
+          "verified_at": "2026-12-20",
           "free": true,
           "chat": true,
           "input_per_mtok": 0.0,
@@ -6742,11 +6964,11 @@
           "context": 1048576,
           "max_output": 943718,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.25,
-          "output_per_mtok": 1.0
+          "input_per_mtok": 0.125,
+          "output_per_mtok": 0.4
         },
         "rekaai/reka-edge": {
           "context": 16384,
@@ -6792,11 +7014,11 @@
           "context": 1048576,
           "max_output": 131072,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-11-24",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.1,
-          "output_per_mtok": 0.3
+          "input_per_mtok": 0.2,
+          "output_per_mtok": 0.6
         },
         "sakana/fugu-max": {
           "context": 1000000,
@@ -6832,11 +7054,11 @@
           "context": 262144,
           "max_output": 65536,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-08-11",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.95,
-          "output_per_mtok": 4.0
+          "input_per_mtok": 1.9,
+          "output_per_mtok": 6.0
         },
         "sao10k/l3-lunaris-8b": {
           "context": 8192,
@@ -6867,6 +7089,16 @@
           "input_per_mtok": 0.04,
           "output_per_mtok": 0.0
         },
+        "scaledown/toolcall-fast:free": {
+          "context": 100000,
+          "max_output": 90000,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": true,
+          "chat": true,
+          "input_per_mtok": 0.0,
+          "output_per_mtok": 0.0
+        },
         "scaledown/toolcall:free": {
           "context": 1000000,
           "max_output": 900000,
@@ -6892,16 +7124,6 @@
           "max_output": 64000,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
           "verified_at": "2026-12-02",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 1.0,
-          "output_per_mtok": 2.7
-        },
-        "stepfun/step-5-preview": {
-          "context": 1048576,
-          "max_output": 64000,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-10-19",
           "free": false,
           "chat": true,
           "input_per_mtok": 1.0,
@@ -6937,16 +7159,6 @@
           "input_per_mtok": 0.074,
           "output_per_mtok": 0.295
         },
-        "tencent/hy3": {
-          "context": 262144,
-          "max_output": 128000,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 0.0825,
-          "output_per_mtok": 0.33
-        },
         "tencent/hy4": {
           "context": 1048576,
           "max_output": 65536,
@@ -6966,16 +7178,6 @@
           "chat": true,
           "input_per_mtok": 0.07,
           "output_per_mtok": 0.281
-        },
-        "tencent/hy4-preview": {
-          "context": 1048576,
-          "max_output": 64000,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 0.7506,
-          "output_per_mtok": 2.2509
         },
         "thedrummer/cydonia-24b-v4.1": {
           "context": 131072,
@@ -7011,17 +7213,27 @@
           "context": 1048576,
           "max_output": 262144,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-10-19",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 1.0,
-          "output_per_mtok": 4.05
+          "input_per_mtok": 1.2,
+          "output_per_mtok": 5.0
         },
         "thinkingmachines/inkling-2-mini": {
           "context": 1048576,
           "max_output": 65536,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.02475,
+          "output_per_mtok": 0.099
+        },
+        "thinkingmachines/inkling-2-mini:tee": {
+          "context": 262144,
+          "max_output": 65536,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
           "input_per_mtok": 0.06,
@@ -7057,35 +7269,15 @@
           "input_per_mtok": 1.0,
           "output_per_mtok": 2.625
         },
-        "undi95/remm-slerp-l2-13b": {
-          "context": 6144,
-          "max_output": 4096,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-11-12",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 0.3,
-          "output_per_mtok": 0.5
-        },
         "upstage/solar-mini-4-5": {
           "context": 524288,
           "max_output": 131072,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-11-26",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.01,
-          "output_per_mtok": 0.04
-        },
-        "upstage/solar-mini4": {
-          "context": 524288,
-          "max_output": 131072,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-09-24",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 0.05,
-          "output_per_mtok": 0.2
+          "input_per_mtok": 0.03,
+          "output_per_mtok": 0.12
         },
         "upstage/solar-pro-4-contributor": {
           "context": 524288,
@@ -7186,11 +7378,11 @@
           "context": 1048576,
           "max_output": 32768,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.25,
-          "output_per_mtok": 0.5
+          "input_per_mtok": 0.5,
+          "output_per_mtok": 1.0
         },
         "xiaomi/mimo-v2.6-pro": {
           "context": 1048576,
@@ -7212,16 +7404,6 @@
           "input_per_mtok": 4.35,
           "output_per_mtok": 8.7
         },
-        "z-ai/glm-4.5": {
-          "context": 131072,
-          "max_output": 98304,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-06-10",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 0.6,
-          "output_per_mtok": 2.2
-        },
         "z-ai/glm-4.5-air": {
           "context": 131072,
           "max_output": 98304,
@@ -7231,16 +7413,6 @@
           "chat": true,
           "input_per_mtok": 0.2,
           "output_per_mtok": 1.1
-        },
-        "z-ai/glm-4.5v": {
-          "context": 65536,
-          "max_output": 16384,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-06-10",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 0.6,
-          "output_per_mtok": 1.8
         },
         "z-ai/glm-4.6": {
           "context": 204800,
@@ -7287,60 +7459,70 @@
         "z-ai/glm-5": {
           "context": 202752,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-10-19",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 1.0,
-          "output_per_mtok": 3.2
-        },
-        "z-ai/glm-5-turbo": {
-          "context": 202752,
-          "max_output": 131072,
-          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-06-10",
-          "free": false,
-          "chat": true,
-          "input_per_mtok": 1.2,
-          "output_per_mtok": 4.0
+          "input_per_mtok": 0.6,
+          "output_per_mtok": 1.92
         },
         "z-ai/glm-5.1": {
           "context": 202752,
           "max_output": 65535,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-10-22",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 1.4,
-          "output_per_mtok": 4.4
+          "input_per_mtok": 0.94,
+          "output_per_mtok": 2.95
+        },
+        "z-ai/glm-5.1:tee": {
+          "context": 202752,
+          "max_output": 65535,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.94,
+          "output_per_mtok": 2.95
         },
         "z-ai/glm-5.2": {
           "context": 1048576,
           "max_output": 262144,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.007,
-          "output_per_mtok": 5.8
+          "input_per_mtok": 0.62,
+          "output_per_mtok": 2.42
         },
         "z-ai/glm-5.3": {
           "context": 1048576,
           "max_output": 131072,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-10-28",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.0699,
+          "input_per_mtok": 0.0697,
           "output_per_mtok": 1.4
         },
         "z-ai/glm-5.3-flash": {
           "context": 1310720,
           "max_output": 131072,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-11-24",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.15,
+          "input_per_mtok": 0.042,
+          "output_per_mtok": 0.184
+        },
+        "z-ai/glm-5.3-flash:tee": {
+          "context": 1048576,
+          "max_output": 943718,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": false,
+          "chat": true,
+          "input_per_mtok": 0.08,
           "output_per_mtok": 0.5
         },
         "z-ai/glm-5.3-flashx": {
@@ -7372,6 +7554,16 @@
           "chat": true,
           "input_per_mtok": 1.68,
           "output_per_mtok": 5.28
+        },
+        "z-ai/glm-5.3:free": {
+          "context": 1048576,
+          "max_output": 943718,
+          "source": "https://openrouter.ai/api/v1/models + api:openrouter",
+          "verified_at": "2026-12-20",
+          "free": true,
+          "chat": true,
+          "input_per_mtok": 0.0,
+          "output_per_mtok": 0.0
         },
         "z-ai/glm-5.4": {
           "context": 1048576,
@@ -7459,11 +7651,11 @@
           "context": 256000,
           "max_output": 65536,
           "source": "https://openrouter.ai/api/v1/models + api:openrouter",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "free": false,
           "chat": true,
-          "input_per_mtok": 0.1453,
-          "output_per_mtok": 12.2894
+          "input_per_mtok": 0.192,
+          "output_per_mtok": 15.9
         },
         "~openai/gpt-mini-latest": {
           "context": 400000,
@@ -7531,6 +7723,11 @@
           "source": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models (context unverified)",
           "verified_at": "2026-10-19"
         },
+        "qc/deepseek-v4.1-flash-1214": {
+          "context": 262144,
+          "source": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
+        },
         "qc/glm-5.1": {
           "context": 202752,
           "source": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models (context: models.dev:glm-5.1)",
@@ -7555,6 +7752,11 @@
           "context": 262144,
           "source": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models (context unverified)",
           "verified_at": "2026-09-21"
+        },
+        "qc/glm-5.4": {
+          "context": 262144,
+          "source": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
         },
         "qc/kimi-k2.7-code": {
           "context": 262144,
@@ -8263,6 +8465,11 @@
           "verified_at": "2026-09-22",
           "chat": false
         },
+        "qc/qwen4-35b-a3b": {
+          "context": 262144,
+          "source": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
+        },
         "qc/qwen4-max": {
           "context": 262144,
           "source": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models (context unverified)",
@@ -8342,7 +8549,7 @@
         "sis/deepseek-v4-pro": {
           "context": 1000000,
           "source": "derived:dashscope/deepseek-v4-pro — the same Alibaba Model Studio models served from a private workspace endpoint; the rate card is DashScope's",
-          "verified_at": "2026-12-02",
+          "verified_at": "2026-12-20",
           "input_per_mtok": 2.4,
           "output_per_mtok": 4.8,
           "cached_input_per_mtok": 0.2
@@ -8389,6 +8596,14 @@
             "pct": 50
           }
         },
+        "sis/deepseek-v4.1-flash-1214": {
+          "context": 262144,
+          "source": "derived:dashscope/deepseek-v4.1-flash-1214 — the same Alibaba Model Studio models served from a private workspace endpoint; the rate card is DashScope's",
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 0.3,
+          "output_per_mtok": 1.2,
+          "cached_input_per_mtok": 0.03
+        },
         "sis/glm-5.1": {
           "context": 262144,
           "source": "derived:dashscope/glm-5.1 — the same Alibaba Model Studio models served from a private workspace endpoint; the rate card is DashScope's",
@@ -8427,6 +8642,13 @@
           "context": 262144,
           "source": "derived:dashscope/glm-5.3-prime — the same Alibaba Model Studio models served from a private workspace endpoint; the rate card is DashScope's",
           "verified_at": "2026-09-28"
+        },
+        "sis/glm-5.4": {
+          "context": 262144,
+          "source": "derived:dashscope/glm-5.4 — the same Alibaba Model Studio models served from a private workspace endpoint; the rate card is DashScope's",
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 0.86,
+          "output_per_mtok": 3.154
         },
         "sis/happyhorse-1.0-i2v": {
           "source": "manual:https://www.alibabacloud.com/help/en/model-studio/model-pricing (Singapore, International)",
@@ -8649,10 +8871,10 @@
         "sis/qwen-plus": {
           "context": 262144,
           "source": "derived:dashscope/qwen-plus — the same Alibaba Model Studio models served from a private workspace endpoint; the rate card is DashScope's",
-          "verified_at": "2026-09-24",
-          "input_per_mtok": 0.4,
-          "output_per_mtok": 1.2,
-          "cached_input_per_mtok": 0.08
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 1.2,
+          "output_per_mtok": 3.6,
+          "cached_input_per_mtok": 0.24
         },
         "sis/qwen-plus-2025-01-25": {
           "context": 262144,
@@ -9530,6 +9752,13 @@
           "source": "https://ws-<id>.<region>.maas.aliyuncs.com/compatible-mode/v1/models (context unverified)",
           "verified_at": "2026-09-22",
           "chat": false
+        },
+        "sis/qwen4-35b-a3b": {
+          "context": 262144,
+          "source": "derived:dashscope/qwen4-35b-a3b — the same Alibaba Model Studio models served from a private workspace endpoint; the rate card is DashScope's",
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 0.06,
+          "output_per_mtok": 0.36
         },
         "sis/qwen4-max": {
           "context": 262144,
@@ -10874,16 +11103,16 @@
         "groq/openai/gpt-oss-120b": {
           "context": 131072,
           "source": "https://api.groq.com/openai/v1/models (context: groq /v1/models) + litellm:openai/gpt-oss-120b",
-          "verified_at": "2026-07-04",
-          "input_per_mtok": 0.15,
-          "output_per_mtok": 0.6
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 0.33,
+          "output_per_mtok": 0.71
         },
         "groq/openai/gpt-oss-20b": {
           "context": 131072,
           "source": "https://api.groq.com/openai/v1/models (context: groq /v1/models) + litellm:openai/gpt-oss-20b",
-          "verified_at": "2026-07-04",
-          "input_per_mtok": 0.075,
-          "output_per_mtok": 0.3
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 0.17,
+          "output_per_mtok": 0.36
         },
         "groq/qwen/qwen3.6-27b": {
           "context": 131072,
@@ -11063,6 +11292,11 @@
       "list_url": "https://api.atlascloud.ai/v1/models",
       "default_context": 1000000,
       "models": {
+        "atlascloud/amazon/ergo-1.0": {
+          "context": 1000000,
+          "source": "https://api.atlascloud.ai/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
+        },
         "atlascloud/anthropic/claude-fable-5": {
           "context": 1000000,
           "source": "https://api.atlascloud.ai/v1/models (context unverified)",
@@ -11098,6 +11332,11 @@
           "source": "https://api.atlascloud.ai/v1/models (context unverified)",
           "verified_at": "2026-11-12"
         },
+        "atlascloud/anthropic/claude-fable-5.2-aws": {
+          "context": 1000000,
+          "source": "https://api.atlascloud.ai/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
+        },
         "atlascloud/anthropic/claude-fable-5.2-ccmax": {
           "context": 1000000,
           "source": "https://api.atlascloud.ai/v1/models (context unverified)",
@@ -11117,6 +11356,11 @@
           "context": 200000,
           "source": "https://api.atlascloud.ai/v1/models (context: atlascloud /v1/models)",
           "verified_at": "2026-07-15"
+        },
+        "atlascloud/anthropic/claude-haiku-5.5-aws": {
+          "context": 1000000,
+          "source": "https://api.atlascloud.ai/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
         },
         "atlascloud/anthropic/claude-haiku-5.5-ccmax": {
           "context": 1000000,
@@ -11334,6 +11578,11 @@
           "source": "https://api.atlascloud.ai/v1/models (context unverified)",
           "verified_at": "2026-10-19"
         },
+        "atlascloud/deepseek-ai/deepseek-v4.1-flash-1214": {
+          "context": 1000000,
+          "source": "https://api.atlascloud.ai/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
+        },
         "atlascloud/dots-studio/dots-3-note-prev-free": {
           "context": 512000,
           "source": "https://api.atlascloud.ai/v1/models (context: atlascloud /v1/models)",
@@ -11438,6 +11687,11 @@
           "context": 1000000,
           "source": "https://api.atlascloud.ai/v1/models (context unverified)",
           "verified_at": "2026-11-24"
+        },
+        "atlascloud/google/gemini-nano-banana-3": {
+          "context": 1000000,
+          "source": "https://api.atlascloud.ai/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
         },
         "atlascloud/meituan-longcat/longcat-2.0": {
           "context": 1048756,
@@ -11629,6 +11883,16 @@
           "source": "https://api.atlascloud.ai/v1/models (context unverified)",
           "verified_at": "2026-11-24"
         },
+        "atlascloud/openai/gpt-6.3-astra-codex": {
+          "context": 1000000,
+          "source": "https://api.atlascloud.ai/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
+        },
+        "atlascloud/openai/gpt-6.3-astra-oai": {
+          "context": 1000000,
+          "source": "https://api.atlascloud.ai/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
+        },
         "atlascloud/qwen/qwen3.5-122b-a10b": {
           "context": 262144,
           "source": "https://api.atlascloud.ai/v1/models (context: atlascloud /v1/models)",
@@ -11692,8 +11956,10 @@
         },
         "atlascloud/tencent/hy3": {
           "context": 262144,
-          "source": "https://api.atlascloud.ai/v1/models (context: atlascloud /v1/models)",
-          "verified_at": "2026-07-15"
+          "source": "https://api.atlascloud.ai/v1/models (context: atlascloud /v1/models) + litellm:tencent/hy3",
+          "verified_at": "2026-12-20",
+          "input_per_mtok": 0.132,
+          "output_per_mtok": 0.528
         },
         "atlascloud/tencent/hy4": {
           "context": 1000000,
@@ -11753,6 +12019,21 @@
           "context": 1024000,
           "source": "https://api.atlascloud.ai/v1/models (context: atlascloud /v1/models)",
           "verified_at": "2026-07-15"
+        },
+        "atlascloud/xiaomi/mimo-v2.6-flash": {
+          "context": 1000000,
+          "source": "https://api.atlascloud.ai/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
+        },
+        "atlascloud/xiaomi/mimo-v2.6-pro": {
+          "context": 1000000,
+          "source": "https://api.atlascloud.ai/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
+        },
+        "atlascloud/xiaomi/mimo-v2.6-pro-ultraspeed": {
+          "context": 1000000,
+          "source": "https://api.atlascloud.ai/v1/models (context unverified)",
+          "verified_at": "2026-12-20"
         },
         "atlascloud/zai-org/glm-5": {
           "context": 202752,
