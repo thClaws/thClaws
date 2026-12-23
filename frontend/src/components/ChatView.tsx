@@ -3,6 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { resolveAssetSrc } from "../lib/fileAsset";
+import { copyTextToClipboard } from "../lib/clipboard";
 import { Check, Copy, Loader2, Mic, Paperclip, Volume2, VolumeX } from "lucide-react";
 import { basePath, botQuery, send, subscribe } from "../hooks/useIPC";
 import { useBranding } from "../hooks/useBranding";
@@ -358,9 +359,9 @@ export function ChatView({ active, modalOpen }: Props) {
     }, 4000);
   };
 
-  const copyMessage = useCallback((msg: ChatMessage, index: number) => {
+  const copyMessage = useCallback(async (msg: ChatMessage, index: number) => {
     if (!msg.content) return;
-    send({ type: "clipboard_write", text: msg.content });
+    if (!(await copyTextToClipboard(msg.content))) return;
     setCopiedMessageIndex(index);
     if (copiedTimerRef.current !== null) {
       window.clearTimeout(copiedTimerRef.current);
@@ -1090,11 +1091,7 @@ export function ChatView({ active, modalOpen }: Props) {
       const sel = window.getSelection()?.toString() ?? "";
       if (!sel) return; // no page selection → let the input / browser handle it
       e.preventDefault();
-      if (typeof window !== "undefined" && !window.ipc && navigator.clipboard) {
-        navigator.clipboard.writeText(sel).catch(() => {});
-      } else {
-        send({ type: "clipboard_write", text: sel });
-      }
+      void copyTextToClipboard(sel);
     };
     document.addEventListener("keydown", onCopyKey, true);
     return () => document.removeEventListener("keydown", onCopyKey, true);
