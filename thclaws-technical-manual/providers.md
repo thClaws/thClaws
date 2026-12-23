@@ -493,3 +493,26 @@ If it's a new OpenAI-compat aggregator (most common case — your `oaisomething/
 If it needs a new wire format: write a new impl module (`crates/core/src/providers/foo.rs`), add it to `mod.rs`'s `pub mod foo;`, and add the construction arm in `build_provider`. The new impl must implement `Provider::stream` returning an `EventStream` of `ProviderEvent`s — the agent loop and assembler take care of everything downstream.
 
 The compiler enforces exhaustiveness on every `match ProviderKind` site, so missing an arm fails the build.
+
+---
+
+## 12. Services served through `openai-compat`
+
+A service whose API is OpenAI-compatible needs no new `ProviderKind` variant: point `OpenAICompat` at it and address models as `oai/<model-id>`. The `oai/` prefix is stripped before the request leaves thClaws, and `OPENAI_COMPAT_API_KEY` is optional.
+
+### Rapid-MLX
+
+[Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) runs MLX models on Apple Silicon behind an OpenAI-compatible server with streaming and tool calling.
+
+```sh
+brew install rapid-mlx           # or: pip install rapid-mlx (Python 3.12+)
+rapid-mlx serve qwen3.5-4b-4bit --port 8000
+```
+
+```sh
+OPENAI_COMPAT_BASE_URL=http://localhost:8000/v1
+# model: oai/<model-id>, e.g. oai/mlx-community/Qwen3.5-4B-MLX-4bit
+# (curl http://localhost:8000/v1/models lists the served id)
+```
+
+`http://localhost:8000/v1` is also the `OpenAICompat` default, so the base URL can be left unset when Rapid-MLX runs on port 8000. Set `OPENAI_COMPAT_API_KEY` only if the server was started with `--api-key`.
