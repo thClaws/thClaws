@@ -23,16 +23,16 @@ Invoking this skill enabled four tools. Use them instead of `Write`-ing into the
 `id`, `name`, `version` (default 0.1.0), `description`, `entry` (default index.html), `icon`, and `permissions`. Permissions are declared up front and enforced at call time:
 
 - `agent.run` — run the agent loop
-- `tools.invoke:<tool-name>` — direct deterministic tool invocation
+- `tools.invoke:<tool-name>` — direct deterministic tool invocation. Declare every tool the shell calls. A shell that declares none may still call tools, but the user approves each call in a dialog, read-only ones included.
 - `session.read` / `session.list` — read sidecar session data
 - `fs.shell-scoped` — read/write inside the shell folder
-- `network.outbound:<host>` — `fetch()` to that host (CSP injected)
+- `network.outbound:<host>` — let the page reach that host: `fetch`, XHR, WebSocket, images, scripts, styles and fonts. A host only, e.g. `api.example.com`, `*.example.com`, `https://cdn.jsdelivr.net` or `localhost:8470`. Everything else outside the shell's own server is blocked by CSP, so a library loaded from a CDN needs its host declared too (or ship the file in the shell folder).
 
-Anything not declared throws. Request the minimum the shell needs.
+Anything not declared throws. Request the minimum the shell needs. Approval widgets inside the shell (`thclaws.approvals.*`) only take effect for the built-in shells; a shell you write gets the system dialog.
 
 ## Bridge — `window.thclaws.*`
 
-The bridge is the ONLY API the shell has. The iframe sandbox blocks direct workspace fs access, cross-shell storage leaks, and arbitrary network egress.
+The bridge is the ONLY API the shell has. The iframe sandbox blocks direct workspace fs access and cross-shell storage leaks; the injected CSP blocks network access to any host not declared in `network.outbound`.
 
 ```js
 // identity

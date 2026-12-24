@@ -7,9 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.161.0] — 2026-12-24
+
+A security release: a GUI shell you did not write can no longer read your files and send them out without asking, and the archive and frontend libraries move to fixed versions.
+
 ### Fixed
 
-- **`pip install` in the Bash tool** now creates and activates `.venv` when the folder path has a space or when `/bin/sh` is dash (it used `source`, which dash lacks, and left the path unquoted).
+- **`pip install` in the Bash tool** now creates and activates `.venv` when the folder path has a space or when `/bin/sh` is dash (it used `source`, which dash lacks, and left the path unquoted) (#256).
+- **A folder's `.venv` is now used by plain `python` / `python3` commands** in the Bash tool, so a package `pip install` put there can be imported (#255). No `.venv` is created for them.
+- **The REPL retries transient readline errors** instead of exiting (#249).
+- **Copying a message works in browser mode** (`--serve`), using the browser's clipboard (#250).
+- **MiniMax M4 and M4-Highspeed** get their reasoning sent back with tool calls, so multi-step tool use no longer fails (#247).
+
+### Security
+
+- **GUI shells that are not built in are limited to the hosts they declare.** A shell can reach only its own server and the hosts in its `network.outbound`; fetch, images, scripts, forms and WebSocket to any other host are blocked. A shell that loads a library from a CDN must declare that host.
+- **A shell that declares no `tools.invoke` asks for every tool call,** read-only tools included, in the system approval window. Only built-in shells may show approvals inside themselves, so a shell can no longer approve its own calls.
+- **`zip` 9** (GHSA-m665 and three high advisories) for plugin, skill and office files, and **`rust_xlsxwriter` 0.107**. Two office libraries still carry older `zip` versions until they release fixes.
+- **Frontend:** vite 8.4, dompurify 3.5.0, and fixed cross-spawn, minimatch, zod and semver.
 
 ## [0.160.0] — 2026-12-20
 

@@ -986,7 +986,7 @@ pub(crate) fn extract_zip(bytes: &[u8], dest: &Path) -> Result<()> {
             // Reject entries with .. or absolute paths — zip-slip guard.
             return Err(Error::Tool(format!(
                 "unsafe path in archive: {}",
-                entry.name()
+                entry.name().unwrap_or_default()
             )));
         };
         let out_path = dest.join(name);

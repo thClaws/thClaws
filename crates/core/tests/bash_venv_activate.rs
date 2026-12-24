@@ -31,3 +31,24 @@ async fn pip_install_activates_venv_without_source_builtin_in_plain_folder() {
     let out = run_in("plain").await;
     assert!(out.contains("marker=activated"), "got: {out}");
 }
+
+/// #255: a plain `python3` run uses the folder's existing `.venv`.
+#[tokio::test]
+async fn plain_python3_uses_an_existing_venv() {
+    let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let dir = root.path().join("proj");
+    std::fs::create_dir_all(dir.join(".venv/bin")).unwrap();
+    std::fs::write(
+        dir.join(".venv/bin/activate"),
+        "export VENV_MARK=activated\n",
+    )
+    .unwrap();
+    let out = BashTool::default()
+        .call(json!({
+            "command": "python3 -c \"import os; print('marker=' + os.environ.get('VENV_MARK', 'none'))\"",
+            "cwd": dir.to_string_lossy(),
+        }))
+        .await
+        .unwrap();
+    assert!(out.contains("marker=activated"), "got: {out}");
+}

@@ -934,7 +934,7 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> Result<()> {
         let Some(name) = entry.enclosed_name() else {
             return Err(Error::Config(format!(
                 "unsafe path in archive: {}",
-                entry.name()
+                entry.name().unwrap_or_default()
             )));
         };
         let out_path = dest.join(name);

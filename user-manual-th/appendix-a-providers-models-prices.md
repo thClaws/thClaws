@@ -37,7 +37,7 @@ DB เก็บเป็น microcent ต่อ 1k token (`µ¢/kt`) สูต�
 
 context ที่มี **`?`** คือค่าที่ provider ไม่เคยประกาศ — เป็นค่า default ของ provider นั้นที่ใส่ไว้เพราะถ้าเว้นว่างจะทำให้ตัวเลือกโมเดลพัง ให้ถือเป็นขอบล่าง ไม่ใช่สเปกจริง
 
-636 โมเดล จาก 14 provider
+643 โมเดล จาก 14 provider
 
 ### Anthropic
 
@@ -60,12 +60,14 @@ context ที่มี **`?`** คือค่าที่ provider ไม่�
 | `claude-opus-4-8` | 1M | $6.25 | $0.62 | $31.25 |
 | `claude-opus-5` | 1M | $6.25 | $0.62 | $31.25 |
 | `claude-opus-5-5` | 1M | $5.00 | $0.50 | $25.00 |
+| `claude-opus-5-6` | 1M | $5.00 | $0.50 | $25.00 |
 | `claude-sonnet-4-20250514` | 200k | $3.75 | $0.38 | $18.75 |
 | `claude-sonnet-4-5` | 200k | $3.75 | $0.38 | $18.75 |
 | `claude-sonnet-4-5-20250929` | 200k | $3.75 | $0.38 | $18.75 |
 | `claude-sonnet-4-6` | 1M | $3.75 | $0.38 | $18.75 |
 | `claude-sonnet-5` | 1M | $2.50 | $0.25 | $12.50 |
 | `claude-sonnet-5-5` | 1M | $2.50 | $0.25 | $12.50 |
+| `claude-sonnet-5-6` | 1M | $2.50 | $0.25 | $12.50 |
 
 ### OpenAI
 
@@ -239,17 +241,19 @@ context ที่มี **`?`** คือค่าที่ provider ไม่�
 | `anthropic/claude-opus-4.8` | 1M | $6.25 | — | $31.25 |
 | `anthropic/claude-opus-5` | 1M | $6.25 | — | $31.25 |
 | `anthropic/claude-opus-5.5` | 1M | $5.00 | — | $25.00 |
+| `anthropic/claude-opus-5.6` | 1M | $5.00 | — | $25.00 |
 | `anthropic/claude-sonnet-4.5` | 1M | $3.75 | $0.38 | $18.75 |
 | `anthropic/claude-sonnet-4.6` | 1M | $3.75 | $0.38 | $18.75 |
 | `anthropic/claude-sonnet-5` | 1M | $2.50 | — | $12.50 |
 | `anthropic/claude-sonnet-5.5` | 1M | $2.50 | — | $12.50 |
+| `anthropic/claude-sonnet-5.6` | 1M | $2.50 | — | $12.50 |
 | `baidu/ernie-5.5-flash-preview` | 1.024M | $0.35 | — | $1.41 |
 | `baidu/ernie-light-dt-1.0-intl` | 1.024M | $1.41 | — | $4.92 |
 | `bytedance-seed/seed-2-1-turbo` | 262k | $0.62 | — | $3.12 |
 | `bytedance-seed/seed-2.0-lite` | 262k | $0.31 | — | $2.50 |
 | `bytedance-seed/seed-2.0-mini` | 262k | $0.12 | — | $0.50 |
 | `bytedance/ui-tars-1.5-7b` | 128k | $0.12 | — | $0.25 |
-| `cognitivecomputations/dolphin-mistral-24b-venice-edition` | 128k | $0.25 | — | $1.12 |
+| `cognitivecomputations/dolphin-mistral-24b-venice-edition` | 128k | $0.12 | — | $0.56 |
 | `cohere/command-a` | 256k | $3.12 | — | $12.50 |
 | `cohere/command-a-plus` | 192k | $0.38 | — | $1.88 |
 | `cohere/command-r-08-2024` | 128k | $0.19 | — | $0.75 |
@@ -265,12 +269,12 @@ context ที่มี **`?`** คือค่าที่ provider ไม่�
 | `deepseek/deepseek-v4-flash` | 1.04858M | $0.11 | — | $0.22 |
 | `deepseek/deepseek-v4-flash-0731` | 1.04858M | $0.07 | — | $0.22 |
 | `deepseek/deepseek-v4-flash-vision-exp` | 1.04858M | $0.27 | — | $0.81 |
-| `deepseek/deepseek-v4-pro` | 1.04858M | $1.10 | — | $1.89 |
+| `deepseek/deepseek-v4-pro` | 1.04858M | $1.11 | — | $1.88 |
 | `deepseek/deepseek-v4-pro-0813` | 1.04858M | $0.83 | — | $2.48 |
-| `deepseek/deepseek-v4.1-flash` | 1.04858M | $0.06 | — | $0.60 |
+| `deepseek/deepseek-v4.1-flash` | 1.04858M | $0.16 | — | $0.74 |
 | `deepseek/deepseek-v4.1-flash-1017` | 1.04858M | $0.12 | — | $0.37 |
-| `deepseek/deepseek-v4.1-flash-1017:tee` | 1.04858M | $0.38 | — | $1.50 |
-| `deepseek/deepseek-v4.1-flash-1214` | 1.04858M | $0.04 | — | $0.75 |
+| `deepseek/deepseek-v4.1-flash-1017:tee` | 1.04858M | $0.26 | — | $1.38 |
+| `deepseek/deepseek-v4.1-flash-1214` | 1.04858M | $0.03 | — | $0.12 |
 | `deepseek/deepseek-v4.1-flash-1214:tee` | 1.04858M | $0.69 | — | $1.75 |
 | `elorian/glimpse` | 262k | $0.75 | — | $3.75 |
 | `fireworks/ember-1` | 1.04858M | $3.75 | — | $18.75 |
@@ -300,9 +304,9 @@ context ที่มี **`?`** คือค่าที่ provider ไม่�
 | `google/gemini-omni-1.2-flash` | 131k | $1.88 | — | $11.25 |
 | `google/gemma-2-27b-it` | 8k | $0.81 | — | $0.81 |
 | `google/gemma-3-12b-it` | 131k | $0.06 | — | $0.19 |
-| `google/gemma-3-27b-it` | 131k | $0.10 | — | $0.56 |
+| `google/gemma-3-27b-it` | 131k | $0.10 | — | $0.20 |
 | `google/gemma-3-4b-it` | 131k | $0.06 | — | $0.12 |
-| `google/gemma-4-26b-a4b-it` | 262k | $0.07 | — | $0.21 |
+| `google/gemma-4-26b-a4b-it` | 262k | $0.08 | — | $0.24 |
 | `google/gemma-4-26b-a4b-it:free` | 262k | free | — | free |
 | `google/gemma-4-26b-a4b-it:tee` | 262k | $0.04 | — | $0.15 |
 | `google/gemma-4-31b-it` | 262k | $0.25 | — | $0.50 |
@@ -311,14 +315,13 @@ context ที่มี **`?`** คือค่าที่ provider ไม่�
 | `google/lyria-4` | 1.04858M | free | — | free |
 | `gryphe/mythomax-l2-13b` | 4k | $0.10 | — | $0.14 |
 | `ibm-granite/granite-4.2-8b` | 131k | $0.07 | — | $0.19 |
-| `inclusionai/ling-3.0-flash` | 262k | $0.03 | — | $0.08 |
 | `inclusionai/ling-3.1-flash` | 262k | $0.09 | — | $0.28 |
 | `inclusionai/ling-3.2-air` | 262k | $0.62 | — | $1.25 |
 | `inclusionai/ling-3.2-flash` | 262k | $0.38 | — | $1.12 |
 | `inclusionai/lingsante-3.1-air-vl` | 131k | $0.15 | — | $0.45 |
 | `inference-net/schematron-v2-small` | 128k | $0.06 | — | $0.29 |
 | `inference-net/schematron-v2-turbo` | 128k | $0.04 | — | $0.19 |
-| `juice/juice-1` | 32k | $4.00 | — | $22.00 |
+| `juice/juice-1` | 32k | $5.00 | — | $27.50 |
 | `kt/midm-k-3.0-pro` | 262k | $0.25 | — | $1.00 |
 | `liquid/lfm-2.5-24b-a2b` | 128k | $0.06 | — | $0.88 |
 | `liquid/lfm-3-1.7b` | 262k | $0.10 | — | $0.25 |
@@ -365,14 +368,13 @@ context ที่มี **`?`** คือค่าที่ provider ไม่�
 | `moonshotai/kimi-k2.6` | 256k | $0.81 | — | $4.26 |
 | `moonshotai/kimi-k2.7-code` | 262k | $0.79 | — | $4.38 |
 | `moonshotai/kimi-k3` | 1.04858M | $0.24 | — | $19.88 |
-| `moonshotai/kimi-k3.1-pro` | 1.04858M | $0.26 | — | $10.12 |
+| `moonshotai/kimi-k3.1-pro` | 1.04858M | $0.38 | — | $10.00 |
+| `moonshotai/kimi-k3.1-pro:tee` | 1.04858M | $5.00 | — | $25.00 |
 | `moonshotai/kimi-k3:tee` | 1.04858M | $2.31 | — | $11.88 |
 | `morph/morph-v3-fast` | 82k | $1.00 | — | $1.50 |
 | `morph/morph-v3-large` | 262k | $1.12 | — | $2.38 |
 | `motif-technologies/motif-3` | 262k | $0.38 | — | $1.50 |
 | `nex-agi/nex-ic` | 262k | $0.75 | — | $3.00 |
-| `nousresearch/hermes-4-405b` | 131k | $1.25 | — | $3.75 |
-| `nvidia/nemotron-3-nano-30b-a3b` | 262k | $0.07 | — | $0.30 |
 | `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` | 256k | free | — | free |
 | `nvidia/nemotron-3-super-120b-a12b` | 262k | $0.09 | — | $0.50 |
 | `nvidia/nemotron-3-ultra-550b-a55b` | 1M | $0.38 | — | $1.50 |
@@ -429,11 +431,12 @@ context ที่มี **`?`** คือค่าที่ provider ไม่�
 | `openai/gpt-6.2-sol-pro` | 1.05M | $2.50 | — | $12.50 |
 | `openai/gpt-6.3-astra` | 1.05M | $10.00 | — | $50.00 |
 | `openai/gpt-chat-latest` | 400k | $6.25 | — | $37.50 |
-| `openai/gpt-oss-120b` | 131k | $0.05 | — | $0.21 |
+| `openai/gpt-oss-120b` | 131k | $0.11 | — | $0.45 |
 | `openai/gpt-oss-20b` | 131k | $0.04 | — | $0.16 |
 | `openai/gpt-oss-safeguard-20b` | 131k | $0.21 | — | $0.45 |
 | `openrouter/free` | 200k | free | — | free |
 | `particle-ai/particle-1` | 1.04858M | $0.09 | — | $0.62 |
+| `particle-ai/particle-1:free` | 1.04858M | free | — | free |
 | `perceptron/perceptron-mk1` | 33k | $0.19 | — | $1.88 |
 | `perceptron/perceptron-mk1.5` | 37k | $0.19 | — | $1.88 |
 | `perplexity/sonar` | 127k | $1.25 | — | $1.25 |
@@ -450,7 +453,7 @@ context ที่มี **`?`** คือค่าที่ provider ไม่�
 | `qwen/qwen-plus` | 1M | $0.33 | — | $0.98 |
 | `qwen/qwen2.5-vl-72b-instruct` | 32k | $1.00 | — | $1.25 |
 | `qwen/qwen3-14b` | 41k | $0.15 | — | $0.30 |
-| `qwen/qwen3-235b-a22b-2507` | 262k | $0.11 | — | $0.69 |
+| `qwen/qwen3-235b-a22b-2507` | 262k | $0.18 | — | $1.00 |
 | `qwen/qwen3-30b-a3b` | 41k | $0.15 | — | $0.62 |
 | `qwen/qwen3-30b-a3b-instruct-2507` | 262k | $0.12 | — | $0.38 |
 | `qwen/qwen3-32b` | 41k | $0.10 | — | $0.35 |
@@ -458,14 +461,14 @@ context ที่มี **`?`** คือค่าที่ provider ไม่�
 | `qwen/qwen3-coder-30b-a3b-instruct` | 160k | $0.19 | — | $0.75 |
 | `qwen/qwen3-coder-flash` | 1M | $0.24 | — | $1.22 |
 | `qwen/qwen3-coder-next` | 262k | $0.15 | — | $1.00 |
-| `qwen/qwen3-next-80b-a3b-instruct` | 262k | $0.12 | — | $1.38 |
+| `qwen/qwen3-next-80b-a3b-instruct` | 262k | $0.11 | — | $1.38 |
 | `qwen/qwen3-vl-235b-a22b-instruct` | 262k | $0.26 | — | $2.38 |
 | `qwen/qwen3-vl-30b-a3b-instruct` | 131k | $0.19 | — | $0.75 |
 | `qwen/qwen3-vl-8b-instruct` | 131k | $0.31 | — | $0.94 |
 | `qwen/qwen3.5-122b-a10b` | 262k | $0.33 | — | $2.60 |
 | `qwen/qwen3.5-27b` | 262k | $0.33 | — | $3.25 |
 | `qwen/qwen3.5-27b:tee` | 262k | $0.28 | — | $2.35 |
-| `qwen/qwen3.5-35b-a3b` | 262k | $0.08 | — | $0.94 |
+| `qwen/qwen3.5-35b-a3b` | 262k | $0.18 | — | $1.25 |
 | `qwen/qwen3.5-397b-a17b` | 262k | $0.56 | — | $3.75 |
 | `qwen/qwen3.5-9b` | 262k | $0.11 | — | $0.16 |
 | `qwen/qwen3.5-flash-02-23` | 1M | $0.08 | — | $0.33 |
@@ -481,7 +484,7 @@ context ที่มี **`?`** คือค่าที่ provider ไม่�
 | `qwen/qwen3.7-plus` | 1M | $0.40 | — | $1.60 |
 | `qwen/qwen3.8-2.4t-a95b` | 1.04858M | $2.50 | — | $7.50 |
 | `qwen/qwen3.8-27b` | 1M | $0.07 | — | $2.45 |
-| `qwen/qwen3.8-27b:tee` | 262k | $0.09 | — | $1.95 |
+| `qwen/qwen3.8-27b:tee` | 262k | $0.05 | — | $1.56 |
 | `qwen/qwen3.8-flash` | 1M | $0.19 | — | $0.59 |
 | `qwen/qwen3.8-max-0902` | 1M | $2.50 | — | $7.50 |
 | `qwen/qwen3.8-max-prime` | 1M | $5.00 | — | $15.00 |
@@ -504,15 +507,17 @@ context ที่มี **`?`** คือค่าที่ provider ไม่�
 | `sao10k/l3-lunaris-8b` | 8k | $0.05 | — | $0.06 |
 | `scaledown/extract` | 1M | $0.05 | — | free |
 | `scaledown/summarize` | 1M | $0.05 | — | free |
-| `scaledown/toolcall-fast:free` | 100k | free | — | free |
+| `scaledown/toolcall-fast` | 100k | $0.05 | — | free |
 | `scaledown/toolcall:free` | 1M | free | — | free |
 | `stepfun/step-3.7-flash` | 256k | $0.25 | — | $1.44 |
 | `stepfun/step-5` | 1M | $1.25 | — | $3.38 |
+| `subquadratic/subq-savant-1.5` | 4.1943M | $0.06 | — | $0.31 |
 | `tencent/hy-mt2-1.8b` | 8k | $0.05 | — | $0.22 |
 | `tencent/hy-mt2-30b-a3b` | 8k | $0.09 | — | $0.37 |
 | `tencent/hy-mt2-7b` | 8k | $0.09 | — | $0.37 |
 | `tencent/hy4` | 1.04858M | $0.52 | — | $1.56 |
-| `tencent/hy4-flash` | 1.04858M | $0.09 | — | $0.35 |
+| `tencent/hy4-flash` | 1.04858M | $0.04 | — | $0.18 |
+| `tencent/hy4.1-flash` | 1.04858M | $0.04 | — | $0.18 |
 | `thedrummer/cydonia-24b-v4.1` | 131k | $0.38 | — | $0.62 |
 | `thedrummer/skyfall-36b-v2` | 33k | $0.69 | — | $1.00 |
 | `thedrummer/unslopnemo-12b` | 33k | $0.50 | — | $0.50 |
@@ -520,6 +525,7 @@ context ที่มี **`?`** คือค่าที่ provider ไม่�
 | `thinkingmachines/inkling-2-mini` | 1.04858M | $0.03 | — | $0.12 |
 | `thinkingmachines/inkling-2-mini:tee` | 262k | $0.07 | — | $0.30 |
 | `thinkingmachines/inkling-2-small` | 1.04858M | $0.19 | — | $0.62 |
+| `thinkingmachines/inkling-2-small:tee` | 524k | $0.38 | — | $1.25 |
 | `thinkingmachines/inkling-small` | 524k | $0.56 | — | $1.50 |
 | `tngtech/deepseek-r1t2-chimera` | 131k | $1.25 | — | $3.28 |
 | `upstage/solar-mini-4-5` | 524k | $0.04 | — | $0.15 |
@@ -542,16 +548,17 @@ context ที่มี **`?`** คือค่าที่ provider ไม่�
 | `z-ai/glm-4.7` | 203k | $0.50 | free | $2.19 |
 | `z-ai/glm-4.7-flash` | 203k | $0.08 | free | $0.50 |
 | `z-ai/glm-5` | 203k | $0.75 | — | $2.40 |
-| `z-ai/glm-5.1` | 203k | $1.17 | — | $3.69 |
-| `z-ai/glm-5.1:tee` | 203k | $1.17 | — | $3.69 |
+| `z-ai/glm-5.1` | 203k | $1.21 | — | $3.79 |
+| `z-ai/glm-5.1:tee` | 203k | $1.56 | — | $5.00 |
 | `z-ai/glm-5.2` | 1.04858M | $0.78 | — | $3.02 |
-| `z-ai/glm-5.3` | 1.04858M | $0.09 | — | $1.75 |
-| `z-ai/glm-5.3-flash` | 1.31072M | $0.05 | — | $0.23 |
+| `z-ai/glm-5.3` | 1.04858M | $0.10 | — | $1.94 |
+| `z-ai/glm-5.3-flash` | 1.31072M | $0.09 | — | $0.31 |
 | `z-ai/glm-5.3-flash:tee` | 1.04858M | $0.10 | — | $0.62 |
 | `z-ai/glm-5.3-flashx` | 1.04858M | $0.46 | — | $1.56 |
 | `z-ai/glm-5.3-flashx-legal` | 1.04858M | $0.46 | — | $1.56 |
 | `z-ai/glm-5.3-prime` | 1M | $2.10 | — | $6.60 |
 | `z-ai/glm-5.3:free` | 1.04858M | free | — | free |
+| `z-ai/glm-5.3:tee` | 1.04858M | $2.25 | — | $7.19 |
 | `z-ai/glm-5.4` | 1.04858M | $1.75 | — | $5.50 |
 | `z-ai/glm-5v-turbo` | 203k | $1.50 | — | $5.00 |
 | `~anthropic/claude-fable-latest` | 1M | $10.00 | — | $50.00 |

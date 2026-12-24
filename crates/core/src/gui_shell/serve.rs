@@ -112,7 +112,24 @@ pub fn serve_shell_index(shell: &ShellRef, ws_url: &str) -> Response<Body> {
         }
     };
     let session_id = "serve";
-    let injected = inject_mode_b_head_with(&bytes, ws_url, &shell.manifest().id, session_id);
+    let mut injected = inject_mode_b_head_with(&bytes, ws_url, &shell.manifest().id, session_id);
+    // The bridge's own WebSocket; 'self' does not cover ws:// everywhere.
+    let ws_origin: Vec<String> = ws_url
+        .find("://")
+        .map(|i| {
+            let rest = &ws_url[i + 3..];
+            format!(
+                "{}{}",
+                &ws_url[..i + 3],
+                &rest[..rest.find('/').unwrap_or(rest.len())]
+            )
+        })
+        .filter(|o| crate::gui_shell::manifest::is_outbound_source(o))
+        .into_iter()
+        .collect();
+    if let Some(csp) = shell_network_csp(shell, &ws_origin) {
+        injected = inject_csp_meta(&injected, &csp);
+    }
     Response::builder()
         .header(
             header::CONTENT_TYPE,
@@ -264,6 +281,59 @@ pub fn serve_project_asset(
 pub const WORKSPACE_DOC_CSP: &str =
     "sandbox allow-scripts allow-popups allow-forms allow-downloads allow-modals";
 
+/// Where a shell's page may send or load anything: its own server and the
+/// hosts it declared with `network.outbound:<host>`. Covers fetch, XHR,
+/// WebSocket, EventSource, beacons, images, scripts, styles, fonts, media,
+/// frames and form posts, so a shell someone sent can't quietly carry
+/// workspace data to a host of its choosing. (Navigating its own frame or
+/// opening a window is not covered by CSP; both are visible to the user.)
+/// `extra` adds sources the host itself needs, such as Mode B's WebSocket.
+/// `None` for a built-in shell, which ships with the binary.
+pub fn shell_network_csp(shell: &ShellRef, extra: &[String]) -> Option<String> {
+    if shell.source() == crate::gui_shell::registry::ShellSource::Builtin {
+        return None;
+    }
+    Some(network_csp(&shell.manifest().outbound_sources(), extra))
+}
+
+pub fn network_csp(hosts: &[String], extra: &[String]) -> String {
+    let mut allowed = String::new();
+    for h in hosts.iter().chain(extra) {
+        allowed.push(' ');
+        allowed.push_str(h);
+    }
+    format!(
+        "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'{allowed}; \
+         connect-src 'self' data: blob:{allowed}; form-action 'self'{allowed}; base-uri 'self'"
+    )
+}
+
+/// Put `csp` in a `<meta http-equiv>` as the first thing of the document
+/// (after a doctype), before any of the shell's own markup or script, so it
+/// already applies to the first script that runs.
+pub fn inject_csp_meta(html: &[u8], csp: &str) -> Vec<u8> {
+    let tag = format!(
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"{}\">",
+        csp.replace('&', "&amp;").replace('"', "&quot;")
+    );
+    let mut at = 0;
+    let lead = html
+        .iter()
+        .take_while(|b| b.is_ascii_whitespace() || **b == 0xEF || **b == 0xBB || **b == 0xBF)
+        .count();
+    let rest = &html[lead..];
+    if rest.len() >= 9 && rest[..9].eq_ignore_ascii_case(b"<!doctype") {
+        if let Some(end) = rest.iter().position(|b| *b == b'>') {
+            at = lead + end + 1;
+        }
+    }
+    let mut out = Vec::with_capacity(html.len() + tag.len());
+    out.extend_from_slice(&html[..at]);
+    out.extend_from_slice(tag.as_bytes());
+    out.extend_from_slice(&html[at..]);
+    out
+}
+
 fn is_scriptable_document(mime: &str) -> bool {
     mime.starts_with("text/html") || mime.starts_with("image/svg+xml")
 }
@@ -332,11 +402,16 @@ pub fn serve_shell_asset(shell: &ShellRef, rel: &str) -> Response<Body> {
             HeaderValue::from_static("nosniff"),
         );
     // A shell folder is agent-supplied content: any HTML/SVG in it gets the
-    // same opaque origin as the shell index (see `SHELL_INDEX_CSP`).
+    // same opaque origin as the shell index (see `SHELL_INDEX_CSP`), and the
+    // same network limit.
     if is_scriptable_document(mime) {
+        let csp = match shell_network_csp(shell, &[]) {
+            Some(net) => format!("{WORKSPACE_DOC_CSP}; {net}"),
+            None => WORKSPACE_DOC_CSP.to_string(),
+        };
         rb = rb.header(
             header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static(WORKSPACE_DOC_CSP),
+            HeaderValue::from_str(&csp).unwrap_or(HeaderValue::from_static(WORKSPACE_DOC_CSP)),
         );
     }
     rb.body(Body::from(bytes)).expect("build asset response")
@@ -510,7 +585,10 @@ pub fn serve_shell_index_inline(shell: &ShellRef) -> Response<Body> {
         }
     };
     let inlined = inline_shell_assets(&bytes, shell);
-    let injected = inject_inline_bridge_with_id(&inlined, &shell.manifest().id);
+    let mut injected = inject_inline_bridge_with_id(&inlined, &shell.manifest().id);
+    if let Some(csp) = shell_network_csp(shell, &[]) {
+        injected = inject_csp_meta(&injected, &csp);
+    }
     Response::builder()
         .header(
             header::CONTENT_TYPE,
@@ -662,6 +740,62 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn network_csp_limits_every_channel_to_self_and_declared_hosts() {
+        let csp = network_csp(
+            &["api.example.com".to_string()],
+            &["ws://127.0.0.1:9".to_string()],
+        );
+        assert!(csp.starts_with("default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval' api.example.com ws://127.0.0.1:9;"), "{csp}");
+        assert!(
+            csp.contains("connect-src 'self' data: blob: api.example.com ws://127.0.0.1:9;"),
+            "{csp}"
+        );
+        assert!(csp.contains("form-action 'self' api.example.com"), "{csp}");
+        assert!(!csp.contains("*"), "{csp}");
+    }
+
+    #[test]
+    fn csp_meta_goes_before_any_shell_markup() {
+        let csp = "default-src 'self'";
+        let out = String::from_utf8(inject_csp_meta(
+            b"<!DOCTYPE html><html><head><script>x()</script>",
+            csp,
+        ))
+        .unwrap();
+        assert!(
+            out.starts_with("<!DOCTYPE html><meta http-equiv=\"Content-Security-Policy\""),
+            "{out}"
+        );
+        assert!(out.find("<meta").unwrap() < out.find("<script>").unwrap());
+        let out = String::from_utf8(inject_csp_meta(b"<script>x()</script>", csp)).unwrap();
+        assert!(out.starts_with("<meta http-equiv"), "{out}");
+        let out = String::from_utf8(inject_csp_meta(b"<p>", "a\"b")).unwrap();
+        assert!(out.contains("content=\"a&quot;b\""), "{out}");
+    }
+
+    #[test]
+    fn built_in_shells_get_no_network_limit_others_do() {
+        let reg = crate::gui_shell::ShellRegistry::new();
+        let builtin = reg.resolve("media-studio").expect("built-in media-studio");
+        assert!(shell_network_csp(&builtin, &[]).is_none());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("index.html"), "<html></html>").unwrap();
+        let mut m = builtin.manifest().clone();
+        m.id = "sent-to-me".into();
+        m.permissions = vec!["network.outbound:api.example.com".into()];
+        let shell = ShellRef::OnDisk {
+            manifest: m,
+            root: dir.path().to_path_buf(),
+            source: crate::gui_shell::registry::ShellSource::User,
+        };
+        let csp = shell_network_csp(&shell, &[]).expect("a user shell is limited");
+        assert!(
+            csp.contains("connect-src 'self' data: blob: https://api.example.com http://api.example.com wss://api.example.com ws://api.example.com;"),
+            "{csp}"
+        );
+    }
     use super::*;
 
     #[test]

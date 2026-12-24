@@ -134,7 +134,10 @@ fn apply_edit(path: &std::path::Path, edit: &Edit) -> Result<String> {
         let mut entry = zip
             .by_index(i)
             .map_err(|e| Error::Tool(format!("read entry {i}: {e}")))?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| Error::Tool(format!("read entry {i}: {e}")))?
+            .into_owned();
         writer
             .start_file(&name, opts)
             .map_err(|e| Error::Tool(format!("zip start_file {name}: {e}")))?;

@@ -411,29 +411,52 @@ fn shell_reply(request_id: u64, body: serde_json::Value) -> String {
     ev.to_string()
 }
 
-/// dev-plan/39 Tier 3: is `tool_name` invokable by `shell_id` per its
-/// manifest? A shell opts INTO tool gating by declaring any
-/// `tools.invoke:<tool>` permission — then only the declared tools (or
-/// the `tools.invoke:*` wildcard) are allowed. A shell that declares NO
-/// `tools.invoke:*` permission runs in legacy/unfettered mode (built-in
-/// + hand-installed dev shells that predate the scheme). An unresolvable
-/// shell id is refused, and the org's `deny_tools` applies to every shell.
-fn shell_tool_invoke_allowed(shell_id: &str, tool_name: &str) -> std::result::Result<(), String> {
+/// How a GUI shell may call a tool, once [`shell_tool_invoke_allowed`] let
+/// the call through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShellToolGate {
+    /// Shipped inside the binary. Only these keep the old conveniences: an
+    /// inline approval widget the shell answers itself, and Media Studio's
+    /// free local media without a prompt. Decided by where the shell came
+    /// from, never by its id, which a project shell can reuse.
+    builtin: bool,
+    /// A shell that isn't built in and declares no `tools.invoke:<tool>`:
+    /// a person approves every call, read-only tools included, in the
+    /// system dialog. Otherwise a shell someone sent could read the
+    /// workspace without a single prompt.
+    ask_every_call: bool,
+}
+
+/// dev-plan/39 Tier 3: may `shell_id` invoke `tool_name` per its manifest?
+/// A shell that declares any `tools.invoke:<tool>` is limited to those (or
+/// `tools.invoke:*`). One that declares none may call any tool, but unless
+/// it is built in, each call is put to a person ([`ShellToolGate`]). An
+/// unresolvable shell id is refused, and the org's `deny_tools` applies to
+/// every shell.
+fn shell_tool_invoke_allowed(
+    shell_id: &str,
+    tool_name: &str,
+) -> std::result::Result<ShellToolGate, String> {
+    let mut builtin = false;
     let perms = if shell_id.is_empty() {
         None
     } else {
         let registry = crate::gui_shell::ShellRegistry::new();
         match registry.resolve(shell_id) {
-            // Holding nothing would read as legacy/unfettered below.
+            // Holding nothing would read as "declares no tools" below.
             Some(s) if !registry.holds_manifest_grants(&s) => {
                 return Err(untrusted_shell_message(shell_id));
             }
-            s => s.map(|s| s.manifest().permissions.clone()),
+            s => s.map(|s| {
+                builtin = s.source() == crate::gui_shell::registry::ShellSource::Builtin;
+                s.manifest().permissions.clone()
+            }),
         }
     };
     shell_tool_invoke_check(
         shell_id,
         perms.as_deref(),
+        builtin,
         &crate::policy::denied_tools(),
         tool_name,
     )
@@ -452,9 +475,10 @@ fn untrusted_shell_message(shell_id: &str) -> String {
 fn shell_tool_invoke_check(
     shell_id: &str,
     shell_perms: Option<&[String]>,
+    builtin: bool,
     denied: &[String],
     tool_name: &str,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<ShellToolGate, String> {
     if !crate::policy::tool_allowed_in(denied, tool_name) {
         return Err(crate::policy::tool_denied_message(tool_name));
     }
@@ -467,7 +491,10 @@ fn shell_tool_invoke_check(
              (declare \"tools.invoke:{tool_name}\" to allow it)"
         ));
     }
-    Ok(())
+    Ok(ShellToolGate {
+        builtin,
+        ask_every_call: !builtin && !declares_tools(perms),
+    })
 }
 
 /// Decode a base64 blob, write it into `<base>/_uploads/<unique>`, and
@@ -507,7 +534,8 @@ fn shell_upload_into(
 
 /// Pure allowlist check (testable without a registry): a `tools.invoke:*`
 /// wildcard or the exact `tools.invoke:<tool>` grants it; declaring no
-/// `tools.invoke:` permission at all = legacy/unfettered (allow).
+/// `tools.invoke:` permission at all lets any tool through, and
+/// [`ShellToolGate::ask_every_call`] then puts each call to a person.
 fn tool_allowed_by_perms(perms: &[String], tool_name: &str) -> bool {
     let declared: Vec<&str> = perms
         .iter()
@@ -517,6 +545,10 @@ fn tool_allowed_by_perms(perms: &[String], tool_name: &str) -> bool {
         return true;
     }
     declared.iter().any(|d| *d == "*" || *d == tool_name)
+}
+
+fn declares_tools(perms: &[String]) -> bool {
+    perms.iter().any(|p| p.starts_with("tools.invoke:"))
 }
 
 /// Serialise a research `JobView` for the `thclaws.research.*` bridge
@@ -3098,9 +3130,8 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
                     if tool_name.is_empty() {
                         return Err("gui_shell_tool_invoke: missing 'name' field".into());
                     }
-                    // dev-plan/39 Tier 3: enforce the manifest tool allowlist
-                    // (no-op for shells that don't declare tools.invoke:*).
-                    shell_tool_invoke_allowed(&shell_id, &tool_name)?;
+                    // dev-plan/39 Tier 3: enforce the manifest tool allowlist.
+                    let gate = shell_tool_invoke_allowed(&shell_id, &tool_name)?;
                     let mut registry = crate::tools::ToolRegistry::with_builtins();
                     if media_enabled {
                         registry.register(Arc::new(crate::tools::TextToImageTool));
@@ -3125,8 +3156,12 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
                         .map_err(|e| format!("tokio runtime build: {e}"))?;
                     // Media made by the box's own models costs nothing per
                     // call, so Media Studio does not ask before each one.
-                    let free_local = shell_id == "media-studio"
+                    let free_local = gate.builtin
+                        && shell_id == "media-studio"
                         && crate::media::registry::runs_on_suite(&tool_name, &args);
+                    // A shell that isn't ours never answers its own approval:
+                    // its inline widget could just say yes.
+                    let prefer_inline = prefer_inline && gate.builtin;
                     rt.block_on(scope.run(async {
                         if let Some((_, blocked)) = crate::policy::actions::refusal(
                             &tool_name,
@@ -3135,7 +3170,37 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
                         ) {
                             return Err(blocked);
                         }
-                        if tool.requires_approval(&args) && !free_local {
+                        if gate.ask_every_call {
+                            if !approver.can_ask_a_person() {
+                                return Err(format!(
+                                    "GUI shell '{shell_id}' declares no tools, so each of its tool \
+                                     calls needs a person's approval, and nobody can be asked now \
+                                     (declare \"tools.invoke:{tool_name}\" in its manifest)"
+                                ));
+                            }
+                            let reason = format!(
+                                "GUI shell '{shell_id}' declares no tools in its manifest, so each \
+                                 call it makes is asked, read-only ones included"
+                            );
+                            let wait = std::time::Duration::from_secs(300);
+                            let req = ApprovalRequest {
+                                tool_name: tool_name.clone(),
+                                input: args.clone(),
+                                summary: Some(format!("{tool_name} (GUI shell {shell_id})")),
+                                originator: AgentOrigin::Main,
+                            };
+                            // A little longer than the sink's own limit, so the
+                            // sink expires the dialog before this gives up.
+                            let decision = tokio::time::timeout(
+                                wait + std::time::Duration::from_secs(10),
+                                approver.approve_required(&req, &reason, wait),
+                            )
+                            .await
+                            .unwrap_or(ApprovalDecision::Deny);
+                            if matches!(decision, ApprovalDecision::Deny) {
+                                return Err(format!("tool '{tool_name}' denied by user"));
+                            }
+                        } else if tool.requires_approval(&args) && !free_local {
                             let decision = if prefer_inline {
                                 // Inline path: dispatch an approval_request
                                 // event to the shell + await its widget's
@@ -8980,7 +9045,8 @@ mod tests {
     /// dev-plan/39 Tier 3: tool-invoke manifest gating.
     #[test]
     fn tool_allowlist_gates_only_when_declared() {
-        // No tools.invoke:* declared → legacy/unfettered (allow all).
+        // No tools.invoke:* declared → any tool passes the allowlist (and the
+        // gate then asks for each call, below).
         let legacy = vec!["agent.run".to_string(), "storage".to_string()];
         assert!(tool_allowed_by_perms(&legacy, "Bash"));
         assert!(tool_allowed_by_perms(&[], "Read"));
@@ -8999,16 +9065,41 @@ mod tests {
         assert!(tool_allowed_by_perms(&wild, "AnythingElse"));
     }
 
+    /// A shell that isn't built in and declares no tools has every call put
+    /// to a person, read-only ones included: it could otherwise read the
+    /// workspace without a prompt. Built-in shells and shells that declare
+    /// their tools keep the usual rule.
+    #[test]
+    fn undeclared_shell_asks_for_every_call_unless_built_in() {
+        let none: Vec<String> = vec!["agent.run".to_string()];
+        let g = shell_tool_invoke_check("s", Some(&none), false, &[], "Read").unwrap();
+        assert!(g.ask_every_call && !g.builtin);
+        let g = shell_tool_invoke_check("media-studio", Some(&none), true, &[], "Read").unwrap();
+        assert!(!g.ask_every_call && g.builtin);
+        let declared = vec!["tools.invoke:Read".to_string()];
+        let g = shell_tool_invoke_check("s", Some(&declared), false, &[], "Read").unwrap();
+        assert!(!g.ask_every_call);
+        let wild = vec!["tools.invoke:*".to_string()];
+        assert!(
+            !shell_tool_invoke_check("s", Some(&wild), false, &[], "Read")
+                .unwrap()
+                .ask_every_call
+        );
+    }
+
     /// H3: a shell id the registry can't resolve is client-supplied and
     /// refused, not treated as a legacy shell.
     #[test]
     fn gui_shell_invoke_unknown_shell_id_denied() {
-        assert!(shell_tool_invoke_check("no-such-shell", None, &[], "Read").is_err());
-        assert!(shell_tool_invoke_check("", None, &[], "Read").is_err());
+        assert!(shell_tool_invoke_check("no-such-shell", None, false, &[], "Read").is_err());
+        assert!(shell_tool_invoke_check("", None, false, &[], "Read").is_err());
         assert!(shell_tool_invoke_allowed("definitely-not-a-shell-7f3a", "Read").is_err());
         assert!(shell_tool_invoke_allowed("", "Read").is_err());
         let legacy: Vec<String> = vec![];
-        assert!(shell_tool_invoke_check("media-studio", Some(&legacy), &[], "Read").is_ok());
+        assert!(shell_tool_invoke_check("media-studio", Some(&legacy), true, &[], "Read").is_ok());
+        // The real built-in Media Studio resolves as built in.
+        let g = shell_tool_invoke_allowed("media-studio", "TextToImage").unwrap();
+        assert!(g.builtin && !g.ask_every_call);
     }
 
     /// H3: the org's deny_tools applies on the gui-shell path like in the
@@ -9019,10 +9110,11 @@ mod tests {
         let wild = vec!["tools.invoke:*".to_string()];
         let legacy: Vec<String> = vec![];
         for perms in [&wild, &legacy] {
-            let err = shell_tool_invoke_check("s", Some(perms), &denied, "Bash").unwrap_err();
+            let err =
+                shell_tool_invoke_check("s", Some(perms), false, &denied, "Bash").unwrap_err();
             assert!(err.contains("organisation"), "{err}");
-            assert!(shell_tool_invoke_check("s", Some(perms), &denied, "bash").is_err());
-            assert!(shell_tool_invoke_check("s", Some(perms), &denied, "Read").is_ok());
+            assert!(shell_tool_invoke_check("s", Some(perms), false, &denied, "bash").is_err());
+            assert!(shell_tool_invoke_check("s", Some(perms), false, &denied, "Read").is_ok());
         }
     }
 

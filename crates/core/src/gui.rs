@@ -545,9 +545,21 @@ fn serve_gui_shell_asset(
         // as the `--serve` mount does: a module script or font loaded from
         // `thclaws://` by a "null" origin is a CORS request.
         let inlined = crate::gui_shell::serve::inline_shell_assets(&bytes, &shell);
-        Cow::Owned(crate::gui_shell::serve::inject_inline_bridge_with_id(
-            &inlined, shell_id,
-        ))
+        let html = crate::gui_shell::serve::inject_inline_bridge_with_id(&inlined, shell_id);
+        // Where the shell may send or load anything (see `shell_network_csp`).
+        // The window's own origins are named: whether 'self' covers a custom
+        // scheme differs between webviews.
+        let own = [
+            "thclaws:".to_string(),
+            "http://thclaws.localhost".to_string(),
+            "https://thclaws.localhost".to_string(),
+        ];
+        Cow::Owned(
+            match crate::gui_shell::serve::shell_network_csp(&shell, &own) {
+                Some(csp) => crate::gui_shell::serve::inject_csp_meta(&html, &csp),
+                None => html,
+            },
+        )
     } else {
         Cow::Owned(bytes)
     };

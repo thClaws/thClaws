@@ -1,6 +1,6 @@
 [package]
 name = "thclaws-core"
-version = "0.160.0"
+version = "0.161.0"
 edition = "2021"
 description = "thClaws — native Rust AI agent workspace with CLI and desktop GUI."
 license = "MIT OR Apache-2.0"
@@ -75,7 +75,7 @@ urlencoding = "2"
 fs2 = "0.4"
 uuid = { version = "1", features = ["v4"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 arboard = "3"
 # PDF generation backing the PdfCreate tool. Embedded Noto Sans + Noto Sans
 # Thai TTFs (resources/fonts/) ship Thai-native glyphs without a system-font
@@ -113,7 +113,7 @@ docx-rs = "0.4"
 # xlsxwriter (same author, John McNamara). High-level API for cells,
 # formulas, formats, autofilter, freeze panes; we use only the basic
 # write-cell + auto-width subset for v1.
-rust_xlsxwriter = "0.94"
+rust_xlsxwriter = "0.107"
 # OOXML XML emit/parse — used by PptxCreate to assemble slide XML
 # inside the bundled minimal pptx template, and by Tier 2's XlsxRead /
 # DocxRead / PptxRead to walk extracted document.xml / sheet1.xml.

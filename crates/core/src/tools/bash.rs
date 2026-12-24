@@ -659,9 +659,13 @@ fn split_chained_server_command(cmd: &str) -> (Vec<String>, Option<String>) {
 }
 
 /// If `cmd` contains a bare `pip install` and there's no venv in the cwd,
-/// create one and activate it before running the command.
+/// create one and activate it before running the command. A `.venv` that
+/// already exists is also activated for a plain `python` / `python3` run,
+/// so what `pip install` put there is what the script imports (#255); a
+/// new one is only ever created for the commands `needs_venv` lists.
 fn maybe_wrap_with_venv(cmd: &str, cwd: &std::path::Path) -> String {
-    if !needs_venv(cmd) {
+    let has_venv = cwd.join(".venv/bin/activate").exists();
+    if !needs_venv(cmd) && !(has_venv && runs_python(cmd)) {
         return cmd.to_string();
     }
     // Already inside a venv (e.g. the command itself sources activate)?
@@ -672,15 +676,29 @@ fn maybe_wrap_with_venv(cmd: &str, cwd: &std::path::Path) -> String {
     let venv_q = shell_words::quote(&venv_dir.to_string_lossy()).into_owned();
     let activate_q =
         shell_words::quote(&venv_dir.join("bin/activate").to_string_lossy()).into_owned();
-    if venv_dir.join("bin/activate").exists() {
+    if has_venv {
         // venv exists but isn't activated — activate it.
-        eprintln!("\x1b[33m[auto-activating .venv before pip]\x1b[0m");
+        eprintln!("\x1b[33m[auto-activating .venv]\x1b[0m");
         format!(". {} && {}", activate_q, cmd)
     } else {
         // No venv at all — create + activate.
         eprintln!("\x1b[33m[creating .venv and activating before pip]\x1b[0m");
         format!("python3 -m venv {} && . {} && {}", venv_q, activate_q, cmd)
     }
+}
+
+/// Does the command start by running the Python interpreter (`python`,
+/// `python3`, `python3.12`), after any `VAR=value` assignments?
+fn runs_python(cmd: &str) -> bool {
+    cmd.split_whitespace()
+        .find(|w| !(w.contains('=') && !w.starts_with('=')))
+        .is_some_and(|w| {
+            w == "python"
+                || w.strip_prefix("python3").is_some_and(|v| {
+                    v.is_empty()
+                        || (v.starts_with('.') && v[1..].bytes().all(|b| b.is_ascii_digit()))
+                })
+        })
 }
 
 /// Does this command need a Python venv? Trigger ONLY on commands that
@@ -2533,6 +2551,34 @@ mod tests {
             "[stderr]\noops\n[exit code 1]"
         );
         assert_eq!(format_output("", "", 0), "");
+    }
+
+    /// #255: an existing `.venv` is used by a plain `python3 script.py`, and
+    /// none is created for one.
+    #[test]
+    fn existing_venv_is_activated_for_plain_python() {
+        let dir = tempdir().unwrap();
+        assert_eq!(
+            maybe_wrap_with_venv("python3 script.py", dir.path()),
+            "python3 script.py"
+        );
+        std::fs::create_dir_all(dir.path().join(".venv/bin")).unwrap();
+        std::fs::write(dir.path().join(".venv/bin/activate"), "").unwrap();
+        for cmd in [
+            "python3 script.py",
+            "python -c 'import x'",
+            "FOO=1 python3.12 a.py",
+        ] {
+            let wrapped = maybe_wrap_with_venv(cmd, dir.path());
+            assert!(
+                wrapped.starts_with(". ") && wrapped.ends_with(cmd),
+                "{wrapped}"
+            );
+            assert!(!wrapped.contains("-m venv"), "{wrapped}");
+        }
+        for cmd in ["ls", "python3x run", "echo python3", "pythonista"] {
+            assert_eq!(maybe_wrap_with_venv(cmd, dir.path()), cmd);
+        }
     }
 
     #[test]

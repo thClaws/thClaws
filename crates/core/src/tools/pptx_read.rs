@@ -62,9 +62,11 @@ pub(crate) fn extract_pptx(path: &std::path::Path) -> Result<String> {
         let entry = zip
             .by_index(i)
             .map_err(|e| Error::Tool(format!("read entry {i}: {e}")))?;
-        let name = entry.name();
-        if let Some(num) = parse_slide_index(name) {
-            slide_entries.push((num, name.to_string()));
+        let name = entry
+            .name()
+            .map_err(|e| Error::Tool(format!("read entry {i}: {e}")))?;
+        if let Some(num) = parse_slide_index(&name) {
+            slide_entries.push((num, name.into_owned()));
         }
     }
     slide_entries.sort_by_key(|(n, _)| *n);

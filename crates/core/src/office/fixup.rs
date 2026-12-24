@@ -64,7 +64,8 @@ pub fn fixup_file(path: &Path, opts: &FixupOptions) -> Result<bool> {
         let mut f = zin.by_index(i).map_err(|e| zip_err(path, e))?;
         let mut buf = Vec::with_capacity(f.size() as usize);
         f.read_to_end(&mut buf)?;
-        parts.push((f.name().to_string(), f.is_dir(), buf));
+        let name = f.name().map_err(|e| zip_err(path, e))?.into_owned();
+        parts.push((name, f.is_dir(), buf));
     }
 
     let fix: Fix = match kind {
@@ -595,7 +596,7 @@ mod tests {
                 let mut f = z.by_index(i).unwrap();
                 let mut b = Vec::new();
                 f.read_to_end(&mut b).unwrap();
-                (f.name().to_string(), b)
+                (f.name().unwrap().into_owned(), b)
             })
             .collect()
     }

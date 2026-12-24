@@ -95,7 +95,10 @@ fn sniff_document(path: &std::path::Path) -> Option<&'static str> {
         return None;
     }
     let archive = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
-    let names: Vec<&str> = archive.file_names().collect();
+    let names: Vec<String> = archive
+        .file_names()
+        .filter_map(|n| n.ok().map(|n| n.into_owned()))
+        .collect();
     let has = |p: &str| names.iter().any(|n| n.starts_with(p));
     if has("word/") {
         Some("DocxRead")

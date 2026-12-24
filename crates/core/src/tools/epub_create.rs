@@ -894,7 +894,7 @@ mod tests {
     fn zip_names(epub: &Path) -> Vec<String> {
         let f = std::fs::File::open(epub).unwrap();
         let zip = zip::ZipArchive::new(f).unwrap();
-        zip.file_names().map(String::from).collect()
+        zip.file_names().map(|n| n.unwrap().into_owned()).collect()
     }
 
     #[tokio::test]
@@ -942,7 +942,7 @@ mod tests {
         let f = std::fs::File::open(&out).unwrap();
         let mut zip = zip::ZipArchive::new(f).unwrap();
         let first = zip.by_index(0).unwrap();
-        assert_eq!(first.name(), "mimetype");
+        assert_eq!(first.name().unwrap(), "mimetype");
         assert_eq!(first.compression(), zip::CompressionMethod::Stored);
     }
 

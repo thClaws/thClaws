@@ -5194,11 +5194,11 @@ dependencies = [
 
 [[package]]
 name = "rust_xlsxwriter"
-version = "0.94.0"
+version = "0.107.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "efc4a0f1f7b425669996977016152b2939be9be44d40df252a5051c9c6b3b859"
+checksum = "aa9eb129d2e27b0ae98885cabe9e6389acfd98c31181294552828b0c6907a248"
 dependencies = [
- "zip 7.2.0",
+ "zip 9.4.1",
 ]
 
 [[package]]
@@ -6160,7 +6160,7 @@ dependencies = [
 
 [[package]]
 name = "thclaws-core"
-version = "0.160.0"
+version = "0.161.0"
 dependencies = [
  "arboard",
  "async-stream",
@@ -6234,7 +6234,7 @@ dependencies = [
  "winresource",
  "wiremock",
  "wry",
- "zip 2.4.2",
+ "zip 9.4.1",
 ]
 
 [[package]]
@@ -6748,7 +6748,7 @@ dependencies = [
  "sha2 0.10.9",
  "thin-vec",
  "thousands",
- "zip 2.4.2",
+ "zip 2.6.1",
 ]
 
 [[package]]
@@ -8208,32 +8208,16 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "2.4.2"
+version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fabe6324e908f85a1c52063ce7aa26b68dcb7eb6dbc83a2d148403c9bc3eba50"
+checksum = "1dcb24d0152526ae49b9b96c1dcf71850ca1e0b882e4e28ed898a93c41334744"
 dependencies = [
  "arbitrary",
  "crc32fast",
  "crossbeam-utils",
- "displaydoc",
  "flate2",
  "indexmap",
  "memchr",
- "thiserror 2.0.18",
- "zopfli",
-]
-
-[[package]]
-name = "zip"
-version = "7.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c42e33efc22a0650c311c2ef19115ce232583abbe80850bc8b66509ebef02de0"
-dependencies = [
- "crc32fast",
- "flate2",
- "indexmap",
- "memchr",
- "typed-path 0.12.3",
  "zopfli",
 ]
 

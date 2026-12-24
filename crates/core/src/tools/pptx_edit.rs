@@ -93,7 +93,10 @@ fn apply_find_replace(path: &std::path::Path, find: &str, replace: &str) -> Resu
         let mut entry = zip
             .by_index(i)
             .map_err(|e| Error::Tool(format!("read entry {i}: {e}")))?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| Error::Tool(format!("read entry {i}: {e}")))?
+            .into_owned();
 
         writer
             .start_file(&name, opts)

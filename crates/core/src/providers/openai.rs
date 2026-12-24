@@ -1664,8 +1664,10 @@ pub fn model_uses_reasoning_content(model: &str) -> bool {
         "deepseek-reasoner",
     ];
     let m = model.to_lowercase();
-    matches!(m.as_str(), "minimax-m4" | "minimax-m3.1-flash")
-        || PATTERNS.iter().any(|p| m.contains(p))
+    matches!(
+        m.as_str(),
+        "minimax-m4" | "minimax-m4-highspeed" | "minimax-m3.1-flash"
+    ) || PATTERNS.iter().any(|p| m.contains(p))
 }
 
 #[cfg(test)]
@@ -2260,7 +2262,7 @@ mod tests {
                 signature: None,
             },
         );
-        for model in ["MiniMax-M4", "MiniMax-M3.1-Flash"] {
+        for model in ["MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash"] {
             req.model = model.into();
             let msgs = OpenAIProvider::messages_to_openai(&req);
             assert_eq!(msgs[2]["reasoning_content"], "look up the file");

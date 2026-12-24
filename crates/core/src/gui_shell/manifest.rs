@@ -126,7 +126,67 @@ const ALLOWED_PERMISSION_PREFIXES: &[&str] = &[
     "aiserver.use",
 ];
 
+/// A `network.outbound:<host>` value usable as one CSP source: an optional
+/// `http(s)://` or `ws(s)://` scheme, a host (`*.` allowed as its first
+/// label) and an optional port, nothing else. Anything with a space, quote,
+/// `;` or path could add directives to the shell's policy, so it is refused.
+pub fn is_outbound_source(v: &str) -> bool {
+    if v == "*" {
+        return true;
+    }
+    let rest = ["https://", "http://", "wss://", "ws://"]
+        .iter()
+        .find_map(|p| v.strip_prefix(p))
+        .unwrap_or(v);
+    let (host, port) = match rest.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if let Some(p) = port {
+        if !(p == "*" || (!p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()))) {
+            return false;
+        }
+    }
+    let host = host.strip_prefix("*.").unwrap_or(host);
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|l| {
+            !l.is_empty()
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
 impl ShellManifest {
+    /// The hosts this shell declared with `network.outbound:<host>`, as CSP
+    /// sources. A value that isn't a plain host is dropped: a manifest on
+    /// disk was not necessarily written through [`Self::validate`].
+    ///
+    /// A host given without a scheme is listed once per scheme: a bare
+    /// host-source takes its scheme from the page, and a shell page has an
+    /// opaque origin (sandboxed), which WebKit treats as matching no scheme
+    /// at all — so `api.example.com` alone would block it on the Mac.
+    pub fn outbound_sources(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for h in self
+            .permissions
+            .iter()
+            .filter_map(|p| p.strip_prefix("network.outbound:"))
+            .filter(|h| is_outbound_source(h))
+        {
+            let h = h.to_ascii_lowercase();
+            if h == "*" || h.contains("://") {
+                out.push(h);
+            } else {
+                for scheme in ["https", "http", "wss", "ws"] {
+                    out.push(format!("{scheme}://{h}"));
+                }
+            }
+        }
+        out
+    }
+
     /// Validate a manifest built from tool input before it's written to
     /// disk. Returns a human-readable error on the first problem so the
     /// model can fix and retry, rather than producing a shell that fails
@@ -161,6 +221,15 @@ impl ShellManifest {
                     p == prefix
                 }
             });
+            if let Some(host) = p.strip_prefix("network.outbound:") {
+                if !is_outbound_source(host) {
+                    return Err(format!(
+                        "invalid host in '{p}': give a host such as api.example.com, \
+                         *.example.com, https://cdn.example.com or localhost:8470 \
+                         (no path, spaces or quotes)"
+                    ));
+                }
+            }
             if !ok {
                 return Err(format!(
                     "unknown permission '{p}'. Allowed: agent.run, session.read, session.list, \
@@ -229,6 +298,53 @@ mod tests {
     #[test]
     fn validate_accepts_data_api_flags() {
         assert!(manifest_with(&["kms.read", "research.read"])
+            .validate()
+            .is_ok());
+    }
+
+    #[test]
+    fn outbound_hosts_are_plain_csp_sources_only() {
+        for ok in [
+            "api.example.com",
+            "*.example.com",
+            "https://cdn.example.com",
+            "localhost:8470",
+            "wss://x.io:443",
+            "*",
+        ] {
+            assert!(is_outbound_source(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "a b.com",
+            "x.com; script-src *",
+            "'unsafe-eval'",
+            "x.com/path",
+            "-x.com",
+            "x..com",
+            "x.com:abc",
+            "javascript:x",
+        ] {
+            assert!(!is_outbound_source(bad), "{bad}");
+        }
+        let m = manifest_with(&[
+            "network.outbound:API.Example.com",
+            "network.outbound:x.com; default-src *",
+            "agent.run",
+        ]);
+        assert_eq!(
+            m.outbound_sources(),
+            ["https", "http", "wss", "ws"]
+                .map(|s| format!("{s}://api.example.com"))
+                .to_vec()
+        );
+        assert!(m.validate().is_err());
+        let m = manifest_with(&["network.outbound:https://cdn.example.com"]);
+        assert_eq!(
+            m.outbound_sources(),
+            vec!["https://cdn.example.com".to_string()]
+        );
+        assert!(manifest_with(&["network.outbound:cdn.example.com"])
             .validate()
             .is_ok());
     }

@@ -218,7 +218,10 @@ fn render_pptx(path: &Path, slides: &[Slide]) -> Result<usize> {
         let mut entry = tpl
             .by_index(i)
             .map_err(|e| Error::Tool(format!("read tpl entry: {e}")))?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| Error::Tool(format!("read tpl entry: {e}")))?
+            .into_owned();
 
         // Skip template's slide1 + its rels — we regenerate them below
         // (also any slide* files in case the template ever ships more).
@@ -403,7 +406,7 @@ mod tests {
         // Verify the ZIP contains the slide files we expect.
         let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
         let names: Vec<String> = (0..zip.len())
-            .map(|i| zip.by_index(i).unwrap().name().to_string())
+            .map(|i| zip.by_index(i).unwrap().name().unwrap().into_owned())
             .collect();
         for n in 1..=3 {
             assert!(names
