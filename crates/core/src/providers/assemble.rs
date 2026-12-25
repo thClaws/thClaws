@@ -398,10 +398,7 @@ where
                     // dumping raw chain-of-thought into the answer. Any
                     // other stop reason means the model finished talking
                     // and simply never opened a think block at all.
-                    let truncated = matches!(
-                        stop_reason.as_deref(),
-                        Some("length") | Some("max_tokens")
-                    );
+                    let truncated = crate::agent::is_output_limit(stop_reason.as_deref());
                     let resolved = if truncated {
                         commit_speculative_event(&mut think)
                     } else {
