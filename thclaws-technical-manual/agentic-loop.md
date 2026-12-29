@@ -146,7 +146,7 @@ try_stream! {
 
         // 9. Stop condition: no tool uses → turn over
         if tool_uses.is_empty() {
-            if stop_reason == "max_tokens" && !escalated_yet {
+            if is_output_limit(stop_reason) && !escalated_yet {
                 // 9a. Single-shot escalation: bump max_tokens to 64K,
                 //     skip the tool-result push (no tools = no result),
                 //     continue the loop for another LLM call
@@ -422,7 +422,7 @@ The escalation single-shot logic:
 
 ```rust
 if turn_tool_uses.is_empty() {
-    if stop_reason == "max_tokens" && current_max_tokens < ESCALATED_MAX_TOKENS {
+    if is_output_limit(stop_reason) && current_max_tokens < ESCALATED_MAX_TOKENS {
         current_max_tokens = ESCALATED_MAX_TOKENS;  // 8192 → 64000
         continue;  // skip the empty-tool-result push
     }
@@ -430,6 +430,8 @@ if turn_tool_uses.is_empty() {
     return;
 }
 ```
+
+`is_output_limit` accepts each provider's wording for the same thing: `max_tokens` (Anthropic), `length` (Chat Completions, Ollama) and `MAX_TOKENS` (Gemini).
 
 The `continue` skips the tool-result-push branch (no tool uses = nothing to push, and Anthropic rejects empty `user` messages with `messages.N: user messages must have non-empty content`).
 

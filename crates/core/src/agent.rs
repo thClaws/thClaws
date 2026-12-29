@@ -985,6 +985,16 @@ pub const DEFAULT_MAX_TOKENS: u32 = 8192;
 /// Escalated cap when the model hits the output limit.
 pub const ESCALATED_MAX_TOKENS: u32 = 64000;
 
+/// Whether a provider's stop reason means the reply was cut at the output
+/// token limit. Providers pass their own wording through: Anthropic sends
+/// "max_tokens", Chat Completions and Ollama "length", Gemini "MAX_TOKENS".
+pub(crate) fn is_output_limit(stop_reason: Option<&str>) -> bool {
+    matches!(
+        stop_reason,
+        Some("max_tokens") | Some("length") | Some("MAX_TOKENS")
+    )
+}
+
 pub struct Agent {
     provider: Arc<dyn Provider>,
     pub(crate) tools: ToolRegistry,
@@ -2079,7 +2089,7 @@ impl Agent {
                 if turn_tool_uses.is_empty() {
                     // Output token escalation: if the model hit the output limit,
                     // escalate max_tokens and retry this iteration.
-                    if turn_stop_reason.as_deref() == Some("max_tokens")
+                    if is_output_limit(turn_stop_reason.as_deref())
                         && current_max_tokens < ESCALATED_MAX_TOKENS
                     {
                         current_max_tokens = ESCALATED_MAX_TOKENS;
@@ -4815,19 +4825,25 @@ mod tests {
     /// call to `stream()`. Panics (via error) if the test runs out of scripts.
     struct ScriptedProvider {
         scripts: Arc<Mutex<VecDeque<Vec<ProviderEvent>>>>,
+        requested_max_tokens: Mutex<Vec<u32>>,
     }
 
     impl ScriptedProvider {
         fn new(scripts: Vec<Vec<ProviderEvent>>) -> Arc<Self> {
             Arc::new(Self {
                 scripts: Arc::new(Mutex::new(VecDeque::from(scripts))),
+                requested_max_tokens: Mutex::new(Vec::new()),
             })
         }
     }
 
     #[async_trait]
     impl Provider for ScriptedProvider {
-        async fn stream(&self, _req: StreamRequest) -> Result<EventStream> {
+        async fn stream(&self, req: StreamRequest) -> Result<EventStream> {
+            self.requested_max_tokens
+                .lock()
+                .unwrap()
+                .push(req.max_tokens);
             let script = self
                 .scripts
                 .lock()
@@ -5017,6 +5033,38 @@ mod tests {
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].role, Role::User);
         assert_eq!(history[1].role, Role::Assistant);
+    }
+
+    #[tokio::test]
+    async fn reply_cut_at_the_output_limit_is_retried_for_every_provider_wording() {
+        for reason in ["max_tokens", "length", "MAX_TOKENS"] {
+            let mut cut = text_script(&["The first half"]);
+            cut.pop();
+            cut.push(ProviderEvent::MessageStop {
+                stop_reason: Some(reason.into()),
+                usage: None,
+            });
+            let provider = ScriptedProvider::new(vec![cut, text_script(&["The whole answer"])]);
+            let agent = Agent::new(provider.clone(), ToolRegistry::new(), "test-model", "");
+
+            let outcome = collect_agent_turn(agent.run_turn("hi".into()))
+                .await
+                .unwrap();
+
+            assert_eq!(outcome.stop_reason.as_deref(), Some("end_turn"), "{reason}");
+            assert_eq!(
+                *provider.requested_max_tokens.lock().unwrap(),
+                vec![DEFAULT_MAX_TOKENS, ESCALATED_MAX_TOKENS],
+                "{reason}"
+            );
+            // The cut reply is replaced in history, not kept next to the full one.
+            let history = agent.history_snapshot();
+            assert_eq!(history.len(), 2, "{reason}");
+            assert!(
+                matches!(&history[1].content[0], ContentBlock::Text { text } if text == "The whole answer"),
+                "{reason}"
+            );
+        }
     }
 
     #[tokio::test]
