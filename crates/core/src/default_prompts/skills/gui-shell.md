@@ -13,8 +13,9 @@ A **GUI Shell** is a custom HTML frontend the user opens as a tab inside the thC
 
 Invoking this skill enabled four tools. Use them instead of `Write`-ing into the shell folder yourself — they validate the manifest, jail writes to the shell folder, and resolve scope/paths for you:
 
-- **`GuiShellCreate`** — scaffold a new shell. Pass `id` (kebab-case), `name`, `description`, `entry_html` (the full index.html), optional `permissions[]`, and optional `files{}` (relpath → content for style.css / main.js / icon.svg / AGENTS.md). Validates and writes the folder. Pick `scope`: `"project"` (./.thclaws/gui-shell/, this repo) or `"user"` (~/.config/thclaws/gui-shell/, all projects). Project wins on id clash.
+- **`GuiShellCreate`** — scaffold a new shell. Pass `id` (kebab-case), `name`, `description`, `entry_html` (the full index.html), optional `permissions[]`, and optional `files{}` (relpath → content for style.css / main.js / icon.svg / AGENTS.md). Validates and writes the folder. Pick `scope`: `"project"` (this agent's shells, the default) or `"user"` (~/.config/thclaws/gui-shell/, all projects). Project wins on id clash. **The result prints the shell folder's absolute path — use that path, never a guessed one.** The project folder is the *agent's* `.thclaws/gui-shell/`, which is not always under your shell's working directory: in a hosted workspace Bash runs in the shared `/workspace`, so `./.thclaws/gui-shell/` there is a different folder that the UI tab never reads.
 - **`GuiShellWriteFile`** — iterate on one file (`id`, `relpath`, `content`). Refuses manifest.json — change the manifest by re-running `GuiShellCreate`.
+- **`GuiShellCopyFile`** — copy a file that is already in the workspace into the shell (`id`, `source`, `dest`). Use it for three.js and other libraries, models, images and sounds. Refuses manifest.json, protected files and files over 20 MB.
 - **`GuiShellList`** — show installed shells.
 - **`GuiShellRemove`** — delete a shell (asks for approval).
 
@@ -112,11 +113,12 @@ Rule of thumb: if a panel shows workspace *state* (a list, a status, counts), re
 ## Install + iterate
 
 1. `GuiShellCreate` writes the folder.
-2. GUI → "+ New Tab" → "GUI Shell" → click **Refresh shells** → the new tile appears.
+2. GUI → **UI** tab → click **Refresh** in the picker → the new tile appears.
 3. Click the tile to open. No restart; the bridge is injected at iframe load.
-4. After edits with `GuiShellWriteFile`, close + reopen the shell tab (no hot-reload in v1).
+4. After edits with `GuiShellWriteFile`, the user clicks the faint **⟳** button in the shell's top-right corner ("Reload this shell from disk"). There is no automatic reload, and Refresh in the picker only rescans for new shells.
+5. `GuiShellCreate`/`GuiShellWriteFile` take text only, and Bash, Write and Edit cannot write under `.thclaws/`. For images, audio, 3D models and libraries such as three.js: get the file into the workspace first (e.g. `npm pack three` and extract it, or `curl -o` into a workspace folder), then copy it in with `GuiShellCopyFile` (`id`, `source` = the workspace file, `dest` = e.g. `vendor/three.module.js`). Always create the shell with `GuiShellCreate` first — a folder you make yourself has no valid manifest and never shows up in the UI tab.
 
-Set a project default in `.thclaws/settings.json`: `{ "guiShell": "<id>" }` — "+ New Tab" then opens this shell directly instead of the picker.
+Set a project default in `.thclaws/settings.json`: `{ "guiShell": "<id>" }` (or **Set as default** on the tile) — the UI tab then opens this shell directly instead of the picker.
 
 ## Reference shells
 

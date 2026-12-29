@@ -92,6 +92,8 @@ pub mod webhook;
 // tantivy + dict binary-size cost.
 /// Shared bridge transport primitives (LINE / Messenger / phone-home) — dev-plan/44.
 pub mod bridge;
+pub mod closed_folder;
+pub mod cloudgate;
 #[cfg(feature = "kms_search_index")]
 pub mod kms_search_index;
 pub mod line;

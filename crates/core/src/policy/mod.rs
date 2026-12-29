@@ -125,6 +125,17 @@ pub struct Policies {
     /// dev-plan/77 — what the agent may remember between sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<MemoryPolicy>,
+    /// Folders that used a collection closed to cloud AI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_collections: Option<ClosedCollectionsPolicy>,
+}
+
+/// `folder_release: false` takes away Settings' "ปลดล็อกโฟลเดอร์": only the
+/// collection's owner opening it frees a locked folder.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClosedCollectionsPolicy {
+    #[serde(default = "default_true")]
+    pub folder_release: bool,
 }
 
 /// Session memory (`auto_learn`). `auto_learn: deny` switches it off
@@ -1731,6 +1742,7 @@ mod tests {
                 payments: None,
                 actions: None,
                 memory: None,
+                closed_collections: None,
             },
             signature: Some("sig".into()),
         };

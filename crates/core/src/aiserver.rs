@@ -85,6 +85,13 @@ pub struct Discovery {
     pub model: Option<String>,
     #[serde(default)]
     pub model_loaded: bool,
+    /// Gateway model names the box itself serves (never a cloud route), as
+    /// the hub reads its gateway file. Only these may see text from a
+    /// collection closed to cloud AI — see `cloudgate`.
+    /// `None` when the field is missing: a RAG Engine older than the closed-
+    /// collection switch, whose results all count as closed.
+    #[serde(default)]
+    pub local_models: Option<Vec<String>>,
     #[serde(default)]
     pub hub: String,
     #[serde(default)]
@@ -177,14 +184,34 @@ pub fn web_tool_description(base: &'static str, cell: &'static OnceLock<String>)
 /// finding out we're not allowed to.
 pub async fn probe_and_cache() -> Option<&'static Discovery> {
     if CACHED.get().is_none() {
-        let found = if std::env::var("LITELLM_BASE_URL").is_ok() {
-            None
-        } else {
-            fetch().await
+        // A hand-set LiteLLM address on this machine may still be the box's
+        // own gateway: ask, and keep the answer only when it names that address.
+        let found = match std::env::var("LITELLM_BASE_URL") {
+            Err(_) => fetch().await,
+            Ok(v) if is_loopback_base(&v) => fetch()
+                .await
+                .filter(|d| same_base(&d.endpoints.openai.base_url, &v)),
+            Ok(_) => None,
         };
         let _ = CACHED.set(found);
     }
     cached()
+}
+
+fn same_base(a: &str, b: &str) -> bool {
+    let n = |s: &str| {
+        s.trim()
+            .trim_end_matches('/')
+            .replace("//localhost", "//127.0.0.1")
+    };
+    n(a) == n(b)
+}
+
+fn is_loopback_base(u: &str) -> bool {
+    let u = u.trim();
+    ["//127.0.0.1", "//localhost", "//[::1]"]
+        .iter()
+        .any(|h| u.contains(&format!("{h}:")) || u.contains(&format!("{h}/")) || u.ends_with(h))
 }
 
 /// The cached discovery result, or `None` when we never found an AI Server
@@ -192,6 +219,35 @@ pub async fn probe_and_cache() -> Option<&'static Discovery> {
 /// `preferred_default_model` read through this.
 pub fn cached() -> Option<&'static Discovery> {
     CACHED.get().and_then(|o| o.as_ref())
+}
+
+/// The RAG engine's address. The agents of a host are handed
+/// `LITELLM_BASE_URL` and never probe, so they ask the box here (kept 30 s).
+pub async fn rag_url() -> Option<String> {
+    static LATE: std::sync::Mutex<Option<(std::time::Instant, Option<String>)>> =
+        std::sync::Mutex::new(None);
+    let live = |d: &Discovery| {
+        d.rag
+            .as_ref()
+            .filter(|r| r.live())
+            .map(|r| r.base_url.clone())
+    };
+    if let Some(d) = cached() {
+        return live(d);
+    }
+    if !on_box() {
+        return None;
+    }
+    if let Some((t, u)) = LATE.lock().ok().and_then(|g| g.clone()) {
+        if t.elapsed() < std::time::Duration::from_secs(30) {
+            return u;
+        }
+    }
+    let u = fetch().await.as_ref().and_then(live);
+    if let Ok(mut g) = LATE.lock() {
+        *g = Some((std::time::Instant::now(), u.clone()));
+    }
+    u
 }
 
 async fn fetch() -> Option<Discovery> {
@@ -208,6 +264,99 @@ async fn fetch() -> Option<Discovery> {
     let d: Discovery = resp.json().await.ok()?;
     // Guard against something unrelated squatting on :9000.
     (d.product == "aiserver").then_some(d)
+}
+
+static LOCAL_MODELS: std::sync::RwLock<Option<(std::time::Instant, Vec<String>)>> =
+    std::sync::RwLock::new(None);
+static BOX_LISTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static BOX_UNREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Gateway names the box proves local, as it says *now*: the list changes
+/// while the box runs (a model loaded, a key added), so it is re-read at
+/// most every few seconds rather than kept from the startup probe.
+pub async fn refresh_local_models(now: bool) {
+    if !on_box() {
+        return;
+    }
+    let fresh = LOCAL_MODELS
+        .read()
+        .ok()
+        .and_then(|g| {
+            g.as_ref()
+                .map(|(t, _)| t.elapsed() < std::time::Duration::from_secs(5))
+        })
+        .unwrap_or(false);
+    if fresh && !now {
+        return;
+    }
+    // The names are local at the box's gateway only: not at a company gateway
+    // `LITELLM_BASE_URL` points to, nor through a hosted one.
+    let here = |base: &str| {
+        std::env::var("LITELLM_BASE_URL").is_ok_and(|v| {
+            let n = |s: &str| {
+                s.trim()
+                    .trim_end_matches('/')
+                    .replace("//localhost", "//127.0.0.1")
+            };
+            n(&v) == n(base)
+        })
+    };
+    let hosted = crate::shared::gateway_routed_providers()
+        .iter()
+        .any(|p| p == "litellm")
+        && crate::shared::gateway_providers_locked();
+    let fetched = fetch().await;
+    // The box's gateway is the one in use and it lists, or can't be read
+    // (nothing proven): then the box alone decides for `litellm/` names.
+    let lists = match &fetched {
+        None => !hosted,
+        Some(d) => !hosted && here(&d.endpoints.openai.base_url) && d.local_models.is_some(),
+    };
+    BOX_LISTS.store(lists, std::sync::atomic::Ordering::Relaxed);
+    BOX_UNREAD.store(
+        fetched.is_none() && !hosted,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    let list = fetched
+        .filter(|d| !hosted && here(&d.endpoints.openai.base_url))
+        .and_then(|d| d.local_models)
+        .unwrap_or_default();
+    if let Ok(mut g) = LOCAL_MODELS.write() {
+        *g = Some((std::time::Instant::now(), list));
+    }
+}
+
+/// Whether the box at `LITELLM_BASE_URL` says which of its names are local:
+/// then its live list alone decides for `litellm/` names, and a hand-set
+/// list can't keep a name it has since routed to a cloud model.
+pub fn box_lists_local() -> bool {
+    BOX_LISTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+pub fn set_box_state(lists: bool, unread: bool, models: &[&str]) {
+    BOX_LISTS.store(lists, std::sync::atomic::Ordering::Relaxed);
+    BOX_UNREAD.store(unread, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut g) = LOCAL_MODELS.write() {
+        *g = Some((
+            std::time::Instant::now(),
+            models.iter().map(|m| m.to_string()).collect(),
+        ));
+    }
+}
+
+/// The box's hub didn't answer at the last read.
+pub fn box_unreadable() -> bool {
+    BOX_UNREAD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The last list [`refresh_local_models`] read; empty means none proven.
+pub fn local_models() -> Vec<String> {
+    LOCAL_MODELS
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(|(_, l)| l.clone()))
+        .unwrap_or_default()
 }
 
 /// Point the `litellm` provider at the discovered gateway, without
@@ -285,6 +434,33 @@ fn rag_mcp_config_for(d: &Discovery, key: Option<String>) -> Option<crate::mcp::
     })
 }
 
+/// First Suite that marks closed collections and lists its local models.
+const MIN_SUITE: (u32, u32, u32) = (0, 2, 215);
+
+fn version_triple(v: &str) -> Option<(u32, u32, u32)> {
+    let mut it = v
+        .trim()
+        .trim_start_matches('v')
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|p| !p.is_empty())
+        .map(|p| p.parse::<u32>().ok());
+    Some((it.next()??, it.next()??, it.next()??))
+}
+
+/// What to tell the user when this box's Suite can't keep documents working
+/// with the closed-collection rule: everything from it counts as closed and
+/// no model is proven local, so every document answer would be refused.
+pub fn upgrade_hint() -> Option<&'static str> {
+    let d = cached()?;
+    if version_triple(&d.version).is_some_and(|v| v < MIN_SUITE) {
+        return Some("อัปเดต AI Server Suite เป็นรุ่น 0.2.215 ขึ้นไปก่อน แล้วเอกสารจะใช้กับโมเดลในเครื่องได้");
+    }
+    if d.local_models.is_none() {
+        return Some("อัปเดต RAG Engine ในหน้า AI Server ก่อน แล้วเอกสารจะใช้กับโมเดลในเครื่องได้");
+    }
+    None
+}
+
 /// Probe, wire up the environment, and tell the operator what happened.
 /// Called once at startup, before any `AppConfig::load`.
 pub async fn bootstrap() {
@@ -297,6 +473,9 @@ pub async fn bootstrap() {
             "\x1b[32m[aiserver] {} v{} on {} — LLM via {}\x1b[0m",
             d.vendor, d.version, d.hardware, d.endpoints.openai.base_url
         );
+    }
+    if let Some(h) = upgrade_hint() {
+        eprintln!("\x1b[33m[aiserver] {h}\x1b[0m");
     }
     if !d.ready() {
         // Not an error: the gateway also reports down for a few seconds

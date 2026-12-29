@@ -1295,6 +1295,10 @@ pub fn ingest_with_origin(
         )));
     }
 
+    if let Some(why) = crate::closed_folder::other_folder_locked(source) {
+        return Err(Error::Tool(why));
+    }
+
     let ext_raw = source.extension().and_then(|e| e.to_str()).ok_or_else(|| {
         Error::Tool(format!(
             "'{}' has no extension — ingest requires one of: {}",
@@ -2534,6 +2538,10 @@ pub async fn ingest_pdf(
     // claim came from (dev-plan/64 P4.8).
     origin_url: Option<&str>,
 ) -> Result<IngestResult> {
+    if let Some(why) = crate::closed_folder::other_folder_locked(pdf_path) {
+        return Err(Error::Tool(why));
+    }
+
     let resolved_alias = alias.map(String::from).unwrap_or_else(|| {
         pdf_path
             .file_stem()
@@ -2773,6 +2781,8 @@ struct IndexEntry {
     category: String,
     summary: String,
     derived: bool,
+    /// Collections closed to cloud AI whose text the page holds.
+    closed: Option<Vec<String>>,
 }
 
 /// What the scanners need from one page, parsed once per version of it.
@@ -2838,6 +2848,9 @@ fn parsed_page(path: &Path, stem: &str) -> Option<std::sync::Arc<ParsedPage>> {
                 .unwrap_or_else(|| "uncategorized".into()),
             summary: page_summary(&fm, &body, stem),
             derived: fm.get("status").map(|s| s.trim()) == Some("derived"),
+            closed: raw
+                .contains(crate::cloudgate::MARK)
+                .then(|| crate::cloudgate::collections_in(&raw)),
         },
         updated: fm.get("updated").cloned().unwrap_or_default(),
         status: fm
@@ -2890,6 +2903,24 @@ fn scan_index_entries(kref: &KmsRef) -> Vec<IndexEntry> {
     out
 }
 
+fn fence_index(entries: &[IndexEntry], out: String) -> String {
+    let mut colls: Vec<String> = Vec::new();
+    let mut hit = false;
+    for c in entries.iter().filter_map(|e| e.closed.as_ref()) {
+        hit = true;
+        for x in c {
+            if !colls.contains(x) {
+                colls.push(x.clone());
+            }
+        }
+    }
+    if hit {
+        crate::cloudgate::fence(&colls, &out)
+    } else {
+        out
+    }
+}
+
 /// The whole page list, for `KmsRead(kind: "index")`.
 ///
 /// This is what [`index_header`] stopped injecting. Bounded the same way
@@ -2928,7 +2959,7 @@ pub fn full_index(kref: &KmsRef) -> String {
             FULL_INDEX_MAX_BYTES / 1024
         ));
     }
-    out
+    fence_index(&entries, out)
 }
 
 const FULL_INDEX_MAX_BYTES: usize = 16 * 1024;
@@ -2965,7 +2996,11 @@ struct VaultTraits {
 }
 
 fn index_header_with(kref: &KmsRef) -> (String, VaultTraits) {
-    let entries = scan_index_entries(kref);
+    // The header goes to every model in every chat, so a page that holds
+    // closed text is counted but its name, title and summary stay out.
+    let (hidden, entries): (Vec<_>, Vec<_>) = scan_index_entries(kref)
+        .into_iter()
+        .partition(|e| e.closed.is_some());
     let sources = list_sources(kref).len();
     let derived = entries.iter().filter(|e| e.derived).count();
     let traits = VaultTraits {
@@ -2983,6 +3018,13 @@ fn index_header_with(kref: &KmsRef) -> (String, VaultTraits) {
             String::new()
         }
     );
+    if !hidden.is_empty() {
+        out.push_str(&format!(
+            "{} more page(s) hold text from document collections closed to cloud AI; \
+             they are not named here. `KmsSearch` finds them.\n",
+            hidden.len()
+        ));
+    }
     // The entry page is the one a reader lands on, so its summary is
     // the closest thing a KMS has to a statement of what it covers.
     if let Some(entry) = entry_page(kref) {
@@ -3172,6 +3214,7 @@ pub fn rebuild_index(kref: &KmsRef) -> Result<usize> {
         out.push_str(&render_page_index(&entries, usize::MAX));
     }
     out.push_str(&crate::kms_sources::render_index_block(kref, usize::MAX));
+    let out = fence_index(&entries, out);
     let path = kref.index_path();
     write_file(&path, out.as_bytes())
         .map_err(|e| Error::Tool(format!("write {}: {e}", path.display())))?;
@@ -3888,6 +3931,32 @@ fn redact_for<'a>(kref: &KmsRef, text: &'a str) -> std::borrow::Cow<'a, str> {
     }
 }
 
+/// A page written from an archived source that holds closed text is closed too,
+/// whoever wrote it (`/research`, an ingest, a chat): the model that wrote it
+/// does not copy the mark.
+fn mark_from_sources(
+    kref: &KmsRef,
+    fm: &std::collections::BTreeMap<String, String>,
+    body: String,
+) -> String {
+    let Ok(rd) = std::fs::read_dir(kref.root.join("sources")) else {
+        return body;
+    };
+    let cited = fm.get("sources").cloned().unwrap_or_default();
+    let mut body = body;
+    for p in rd.flatten().map(|e| e.path()).filter(|p| p.is_file()) {
+        let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !cited.contains(stem) && !body.contains(&format!("sources/{stem}")) {
+            continue;
+        }
+        let raw = std::fs::read_to_string(&p).unwrap_or_default();
+        body = crate::cloudgate::mark_part(&raw, body);
+    }
+    body
+}
+
 pub fn write_page(kref: &KmsRef, page_name: &str, content: &str) -> Result<PathBuf> {
     ensure_writable(kref)?;
     let content = &*redact_for(kref, content);
@@ -3908,6 +3977,7 @@ pub fn write_page(kref: &KmsRef, page_name: &str, content: &str) -> Result<PathB
     // `updated:` (and `created:` on new pages). User-supplied keys
     // win on conflict — they explicitly set them.
     let (mut fm, body) = parse_frontmatter(content);
+    let body = mark_from_sources(kref, &fm, body);
     let today = crate::usage::today_str();
     fm.entry("updated".into()).or_insert_with(|| today.clone());
     // A page written without its stale marker has been refreshed; the

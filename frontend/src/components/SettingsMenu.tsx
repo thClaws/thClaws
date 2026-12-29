@@ -18,6 +18,7 @@ import {
   SquareTerminal,
   SlidersHorizontal,
   ShieldCheck,
+  Lock,
 } from "lucide-react";
 import { useTheme, type ThemeMode } from "../hooks/useTheme";
 import { send, subscribe } from "../hooks/useIPC";
@@ -131,7 +132,8 @@ export function SettingsMenu({
   // Opt-in Shell tab (`shellTabEnabled`). App.tsx swaps the tab live off
   // the same broadcast, so no restart note is needed here.
   const [shellTabEnabled, setShellTabEnabled] = useState<boolean | null>(null);
-  // Browser tools (`browserEnabled`) — opt-OUT (default ON). The Playwright
+  // Browser tools (`browserEnabled`) — the engine default is ON, but a new
+  // workspace's settings.json starts with it false (config.rs). The Playwright
   // MCP is injected at startup, so toggling needs a restart to take effect.
   const [browserEnabled, setBrowserEnabled] = useState<boolean | null>(null);
   const [browserDirty, setBrowserDirty] = useState(false);
@@ -150,6 +152,45 @@ export function SettingsMenu({
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [featuresOpen, setFeaturesOpen] = useState(false);
+  // The folder rule: this folder answers only with local models.
+  const [lockState, setLockState] = useState<{
+    names: string;
+    canRelease: boolean;
+    owned: string[];
+  } | null>(null);
+  const [openArmed, setOpenArmed] = useState<string | null>(null);
+  const [releaseArmed, setReleaseArmed] = useState(false);
+  const [releaseNote, setReleaseNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsub = subscribe((msg) => {
+      if (msg.type === "closed_folder_status") {
+        setLockState(
+          msg.locked === true
+            ? {
+                names: typeof msg.names === "string" ? msg.names : "",
+                canRelease: msg.release_allowed === true,
+                owned: Array.isArray(msg.owned)
+                  ? (msg.owned as unknown[]).filter((x): x is string => typeof x === "string")
+                  : [],
+              }
+            : null,
+        );
+      } else if (msg.type === "closed_folder_open_result") {
+        setOpenArmed(null);
+        if (msg.ok === true) setReleaseNote(`เปิดคลัง ${String(msg.name ?? "")} ให้ใช้ AI บนคลาวด์แล้ว`);
+        else if (msg.declined !== true)
+          setReleaseNote(`เปิดคลังไม่สำเร็จ: ${String(msg.error ?? "")}`);
+      } else if (msg.type === "closed_folder_release_result") {
+        setReleaseArmed(false);
+        if (msg.ok === true) setReleaseNote("ปลดล็อกโฟลเดอร์แล้ว");
+        else if (msg.declined !== true)
+          setReleaseNote(`ปลดล็อกไม่สำเร็จ: ${String(msg.error ?? "")}`);
+      }
+    });
+    send({ type: "closed_folder_status" });
+    return unsub;
+  }, []);
 
   useEffect(() => {
     const unsub = subscribe((msg) => {
@@ -675,6 +716,82 @@ export function SettingsMenu({
           </div>
         </div>
       </button>
+      {lockState?.owned.map((name) => (
+        <button
+          key={name}
+          className="sm-row w-full text-left px-3 py-2.5 sm:py-1.5 flex items-center gap-2"
+          style={{ color: "var(--text-primary)", fontSize: "12px" }}
+          onClick={() => {
+            // The desktop asks in its own dialog; a browser asks twice here.
+            if (!window.ipc && openArmed !== name) {
+              setOpenArmed(name);
+              return;
+            }
+            setReleaseNote(null);
+            send({ type: "closed_folder_open", name });
+          }}
+        >
+          <span className="sm-subtle" style={{ color: "var(--text-secondary)" }}>
+            <Globe size={12} />
+          </span>
+          <div className="flex-1">
+            <div>
+              {openArmed === name
+                ? `ยืนยัน เปิดคลัง "${name}" ให้ใช้ AI บนคลาวด์`
+                : `เปิดให้คลัง "${name}" ใช้ AI บนคลาวด์`}
+            </div>
+            {openArmed === name && (
+              <div
+                className="sm-subtle"
+                style={{ color: "var(--text-secondary)", fontSize: "10px" }}
+              >
+                ข้อความจากทุกเอกสารในคลังนี้จะส่งออกนอกเครื่องได้
+                รวมถึงแชตเก่าและไฟล์ที่ AI เขียนจากคลังนี้ไว้แล้ว
+              </div>
+            )}
+          </div>
+        </button>
+      ))}
+      {(lockState || releaseNote) && (
+        <button
+          className="sm-row w-full text-left px-3 py-2.5 sm:py-1.5 flex items-center gap-2"
+          style={{ color: "var(--text-primary)", fontSize: "12px" }}
+          disabled={!lockState?.canRelease}
+          onClick={() => {
+            if (!lockState?.canRelease) return;
+            // The desktop asks in its own dialog; a browser asks twice here.
+            if (!window.ipc && !releaseArmed) {
+              setReleaseArmed(true);
+              return;
+            }
+            setReleaseNote(null);
+            send({ type: "closed_folder_release" });
+          }}
+        >
+          <span className="sm-subtle" style={{ color: "var(--text-secondary)" }}>
+            <Lock size={12} />
+          </span>
+          <div className="flex-1">
+            <div>
+              {releaseNote ??
+                (releaseArmed
+                  ? "ยืนยัน ปลดล็อกโฟลเดอร์ (บันทึกไว้)"
+                  : lockState?.canRelease
+                    ? "ปลดล็อกโฟลเดอร์"
+                    : "โฟลเดอร์นี้ล็อกไว้")}
+            </div>
+            {lockState && (
+              <div
+                className="sm-subtle"
+                style={{ color: "var(--text-secondary)", fontSize: "10px" }}
+              >
+                ใช้ได้เฉพาะโมเดลในเครื่อง เพราะใช้ข้อมูลจากคลัง {lockState.names}
+                {lockState.canRelease ? "" : " · องค์กรไม่อนุญาตให้ปลดล็อกเอง"}
+              </div>
+            )}
+          </div>
+        </button>
+      )}
       {/* Opt-in feature flags — grouped into one "Optional features"
           SIDE FLYOUT (same pattern as Instructions / Connect-a-channel)
           so the main menu stays compact. Toggling a row writes
@@ -769,7 +886,7 @@ export function SettingsMenu({
             <FeatureFlagRow
               icon={<Globe size={12} />}
               label="Browser tools"
-              desc="Playwright browser__* tools — ON by default; needs node/npx (writes `.thclaws/settings.json`)"
+              desc="Playwright browser__* tools — OFF in a new workspace, ON in older ones; needs node/npx (writes `.thclaws/settings.json`)"
               enabled={browserEnabled}
               dirty={browserDirty}
               onToggle={toggleBrowser}

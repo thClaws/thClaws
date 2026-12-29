@@ -51,7 +51,7 @@ tried first.
 | `/translate [--language=<code>] <text or file>` | Translate text or a file in a side conversation — an alias for `/agent translator …`, so it never touches your session |
 | `/summarize [--language=<code>] <text>` | Summarise in a side conversation — an alias for `/agent summarizer …`. `--language` sets the summary's language, not the source's |
 | `/extract <url or file>` | Clip a page or file into clean markdown, images downloaded alongside. Runs isolated, so the raw page never enters your context — the point of it for long pages |
-| `/compact` | Summarise history to free tokens |
+| `/compact` | Drop the oldest messages to free tokens (no summary; `/fork` carries a summary into a new session) |
 | `/cwd` | Show the working directory (sandbox root) |
 | `/pwd` | Same thing — the shell name for it |
 
@@ -61,7 +61,7 @@ tried first.
 |---|---|
 | `/memory` | List memory entries |
 | `/memory read NAME` | Print a memory entry |
-| `/context` | Show the combined system prompt (project + agents + skills catalog) |
+| `/context` | Show context usage: messages, tokens used against the window, and the size of each file in the system prompt |
 
 ### Tools, skills, plugins, MCP
 

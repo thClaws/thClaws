@@ -336,7 +336,10 @@ pub fn is_never_a_workspace(dir: &Path) -> bool {
 }
 
 /// Whether the desktop should open `dir` as a workspace host: it is v3
-/// already, or a v2 agent that auto-migration may upgrade. The folder
+/// already, a v2 agent that auto-migration may upgrade, or a folder that is
+/// no workspace yet, which start-up mints as a host. Opening a new folder in
+/// process instead wrote a v2 `settings.json`, so its first day ran in the old
+/// layout and the next launch moved the agent's files. The folder
 /// picker hands such a folder to a fresh process instead of pointing the
 /// in-process engine at it.
 pub fn opens_as_host(dir: &Path) -> bool {
@@ -344,7 +347,7 @@ pub fn opens_as_host(dir: &Path) -> bool {
         || (auto_migrate_allowed()
             && !is_inside_shelf(dir)
             && !is_never_a_workspace(dir)
-            && looks_like_v2_agent(dir))
+            && (looks_like_v2_agent(dir) || is_fresh_workspace(dir)))
 }
 
 /// `THCLAWS_AUTO_MIGRATE=0` turns auto-migration off anywhere; a supervised
@@ -1318,15 +1321,19 @@ fn rewrite_schedules(ws: &Path) -> Result<Vec<String>> {
 /// v2 `settings.json` and only the second open upgraded it, so a new folder
 /// showed no bots until the app was reopened. `None` = not fresh, untouched.
 pub fn mint_if_fresh(ws: &Path) -> Option<Result<PathBuf>> {
-    if ws.join(super::CONFIG_REL).exists()
-        || crate::workdir::is_multiuser()
-        || is_inside_shelf(ws)
-        || is_never_a_workspace(ws)
-        || looks_like_v2_agent(ws)
-    {
+    if !is_fresh_workspace(ws) {
         return None;
     }
     Some(mint_new_workspace(ws, MAIN_SLUG))
+}
+
+/// A folder [`mint_if_fresh`] would turn into a host.
+pub fn is_fresh_workspace(ws: &Path) -> bool {
+    !(ws.join(super::CONFIG_REL).exists()
+        || crate::workdir::is_multiuser()
+        || is_inside_shelf(ws)
+        || is_never_a_workspace(ws)
+        || looks_like_v2_agent(ws))
 }
 
 pub fn mint_new_workspace(ws: &Path, slug: &str) -> Result<PathBuf> {
@@ -1435,6 +1442,37 @@ mod tests {
         let shelf = fresh.path().join(".thclaws/bots/other");
         std::fs::create_dir_all(&shelf).unwrap();
         assert!(mint_if_fresh(&shelf).is_none());
+    }
+
+    /// A new folder picked in the desktop's startup picker must restart the
+    /// app there, so start-up mints it a host. Opened in process it got a v2
+    /// `settings.json` and ran its first day in the old layout. (game-book
+    /// test, 2026-12-28)
+    #[test]
+    fn the_picker_restarts_into_a_fresh_folder() {
+        let _g = crate::kms::test_env_lock();
+        let prev = std::env::var("THCLAWS_AUTO_MIGRATE").ok();
+        std::env::remove_var("THCLAWS_AUTO_MIGRATE");
+        let fresh = tempfile::tempdir().unwrap();
+        std::fs::write(fresh.path().join("notes.txt"), "a user's file").unwrap();
+        let opens = opens_as_host(fresh.path());
+        let v2 = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(v2.path().join(".thclaws")).unwrap();
+        std::fs::write(v2.path().join(".thclaws/settings.json"), "{}").unwrap();
+        let v2_opens = opens_as_host(v2.path());
+        let shelf = fresh.path().join(".thclaws/bots/other");
+        std::fs::create_dir_all(&shelf).unwrap();
+        let shelf_opens = opens_as_host(&shelf);
+        match prev {
+            Some(v) => std::env::set_var("THCLAWS_AUTO_MIGRATE", v),
+            None => std::env::remove_var("THCLAWS_AUTO_MIGRATE"),
+        }
+        if !auto_migrate_allowed() {
+            return;
+        }
+        assert!(opens, "a new folder opened in process gets the v2 layout");
+        assert!(v2_opens);
+        assert!(!shelf_opens);
     }
 
     /// `~/.thclaws/` exists on most desktops (the classic app ran in the

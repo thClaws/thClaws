@@ -51,44 +51,39 @@ Mode A เป็น default Mode B (Tier 2) ใช้สำหรับเรี
 
 ## Mode A — เปิด shell ใน desktop GUI
 
-### Tier 1 — built-in อย่างเดียว
-
 1. เปิด thClaws (`thclaws` หรือ `cargo run --features gui --bin
    thclaws`)
-2. คลิก **"+ New Tab" → "Open Session Explorer"** (Tier 1 ส่ง
-   built-in shell ตัวเดียวต่อตรงเข้า new-tab menu ส่วน picker
-   สำหรับเลือกระหว่าง shell ลง Tier 2)
-3. Tab จะเปิดพร้อม UI ของ Session Explorer คลิก session ทาง
-   ซ้าย คลิก node ของ tool-call ใน tree เพื่อกาง คลิก
-   "Summarise" ให้ agent อธิบาย call นั้นใน 1 บรรทัด
-4. ปิด tab → session ของ shell ถูก persist ที่
-   `./.thclaws/state/sessions/<id>.jsonl` (ที่เดียวกับ session ของ
-   Chat/Terminal เพิ่ม field `shell: { id, version }` ใน
-   metadata — ยัง `cat` ได้ปกติ)
-5. เปิดใหม่ภายหลัง → เลือก session เดิมจาก Sessions browser
-   shell จะเปิดพร้อม state เดิม
+2. คลิกแท็บ **UI** (ไอคอนประกาย) ในแถบแท็บ จะเห็น **picker grid**
+   หัวข้อ **GUI Shell** แสดง shell ทั้งหมดที่ติดตั้งไว้ — built-in,
+   ระดับ user (`~/.config/thclaws/gui-shell/`) และระดับ project
+   (`./.thclaws/gui-shell/`)
+3. แต่ละ card แสดง icon, ชื่อ, version, flag `--gui-shell <id>`
+   (คลิกเพื่อ copy), ที่มา (`builtin` / `user` / `project`),
+   permission แรก ๆ ที่ประกาศไว้ และปุ่ม **Set as default**
+4. คลิก card → shell จะแทนที่ picker ในแท็บ UI และยังเปิดค้างไว้แม้
+   สลับไปแท็บอื่นแล้วกลับมา ใช้ breadcrumb **← shells** ด้านบนเพื่อ
+   กลับไปที่ picker แล้วเลือก shell อื่น Mode A แสดงทีละหนึ่ง shell
+5. ปุ่ม **Refresh** (มุมขวาบนของ picker) rescan folder เพื่อหา shell
+   ที่เพิ่มหรือถูกลบ โดยไม่ต้อง restart thClaws ปุ่มนี้ไม่ reload
+   shell ที่เปิดอยู่
 
-### Tier 2 — picker + custom shell
+### Reload shell หลังแก้ไฟล์
 
-หลัง Tier 2:
+เมื่อคุณ (หรือ agent) แก้ไฟล์ของ shell ตัว shell ที่เปิดอยู่จะยังแสดง
+เวอร์ชันเก่า ให้คลิกปุ่ม **⟳** จาง ๆ ที่มุมขวาบนของ shell (tooltip:
+"Reload this shell from disk") เพื่อโหลดไฟล์ใหม่ การ reload จะเริ่ม
+shell ใหม่ ข้อความที่ shell ส่งให้ agent ตอนเริ่มจึงถูกส่งซ้ำอีกครั้ง
 
-1. **"+ New Tab" → "GUI Shell"** เปิด **picker grid** แสดง shell
-   ทุกตัวที่ติดตั้ง — built-in, user-level (`~/.config/thclaws/
-   gui-shell/`), และ project-level (`./.thclaws/gui-shell/`)
-2. ทุก card แสดง icon, ชื่อ, version, source (`builtin` / `user`
-   / `project`), permission ที่ประกาศไว้ และ session ที่ผ่านมา
-   ของ shell นั้น (resume ได้คลิกเดียว)
-3. คลิก card → shell ที่เลือกแทนที่ picker ใน Shell tab — Mode A
-   เปิดได้ทีละ shell ใน v0.24, multi-instance shell tabs ยังอยู่ใน
-   release ถัดไป (ส่วน multi-tenant `--serve` สำหรับ host shell
-   เดียวให้ผู้ใช้หลายคนได้ลงแล้ว — ดูหัวข้อ "Multi-tenant" ด้านล่าง)
-   ใช้ breadcrumb "shells" เพื่อกลับมา picker แล้วเลือก shell อื่น
-4. ปุ่ม **"Refresh shells"** rescan folder discovery โดยไม่ต้อง
-   restart thClaws
+เมื่อ agent สร้าง shell ให้ มันเขียนไฟล์ข้อความด้วย tool `GuiShellCreate`
+และ `GuiShellWriteFile`; tool Write/Edit ปกติเขียนใต้ `.thclaws/` ไม่ได้
+สอง tool นี้รับเฉพาะข้อความ รูป เสียง และโมเดล 3D จึงต้องคัดลอกเข้า
+folder ของ shell ด้วย Bash ถ้าอยากเห็น folder นี้ในแท็บ **Files** ให้
+คลิกไอคอนรูปตาข้าง path ("Show dotfiles")
 
 ### ตั้ง default shell
 
-ถ้าอยากให้ shell ตัวใดตัวหนึ่งเปิดเสมอเมื่อคลิก "New GUI Shell"
+ถ้าอยากให้ shell ตัวใดตัวหนึ่งเปิดเสมอเมื่อคลิกแท็บ **UI** ให้กด
+**Set as default** บน card ของมัน หรือ
 ตั้งใน `settings.json`:
 
 ```jsonc
@@ -102,7 +97,7 @@ Mode A เป็น default Mode B (Tier 2) ใช้สำหรับเรี
 ```jsonc
 {
   "guiShell": {
-    "tabDefault":   "session-explorer",   // ใช้กับ Mode A "New Shell"
+    "tabDefault":   "session-explorer",   // ใช้กับ Mode A (แท็บ UI)
     "serveDefault": "my-image-bot"      // ใช้กับ fallback ของ Mode B --serve
   }
 }
@@ -314,7 +309,7 @@ Folder ต้องมี:
 }
 ```
 
-ใน GUI: เปิด picker คลิก **"Refresh shells"** — shell ของคุณจะ
+ใน GUI: เปิดแท็บ **UI** คลิก **Refresh** — shell ของคุณจะ
 ปรากฏข้าง built-in
 
 **Project shell จะ override user shell** ที่ id เดียวกัน เหมาะ
@@ -511,7 +506,9 @@ Bridge คือ **API ทั้งหมด** Shell แตะ filesystem ขอ
 | `session.read` / `session.list` / `session.write` | `thclaws.sessions.*` |
 
 การประกาศ `tools.invoke:<name>` ตัวใดตัวหนึ่งจะ **จำกัด** ให้ shell เรียกได้
-เฉพาะ tool ที่ประกาศ (`tools.invoke:*` = ทุกตัว); ถ้าไม่ประกาศเลยจะเรียกได้ไม่จำกัด
+เฉพาะ tool ที่ประกาศ (`tools.invoke:*` = ทุกตัว) shell ที่คุณติดตั้งหรือเขียนเอง
+ถ้าไม่ประกาศเลยยังเรียก tool ได้ แต่ทุกครั้งต้องผ่านหน้าต่างขออนุมัติ รวมถึง
+tool ที่อ่านอย่างเดียว ส่วน shell built-in ไม่เปลี่ยน
 
 User จะเห็น list นี้ก่อนติดตั้ง อะไรที่ไม่ประกาศจะ throw ตอน call
 
@@ -616,9 +613,9 @@ permission และ CLI สำหรับพัฒนา ล้วนอธิ
 
 | เป้าหมาย | คำสั่ง / ที่ตั้ง |
 |---|---|
-| ลอง Session Explorer ตอนนี้ (Tier 1) | thClaws GUI → New Tab → Open Session Explorer |
-| เปิด shell picker (Tier 2) | thClaws GUI → New Tab → GUI Shell |
-| ตั้ง shell default ของ "New Shell" | `"guiShell": "<id>"` ใน `settings.json` |
+| เปิด shell picker | thClaws GUI → แท็บ **UI** |
+| Reload shell ที่เปิดอยู่หลังแก้ไฟล์ | **⟳** มุมขวาบนของ shell |
+| ตั้ง shell default ของแท็บ UI | **Set as default** บน card หรือ `"guiShell": "<id>"` ใน `settings.json` |
 | ติดตั้ง shell คนอื่น (manual) | วาง folder ใน `~/.config/thclaws/gui-shell/<id>/` → Refresh |
 | ติดตั้งจาก git (Tier 3) | `thclaws shell install <git-url>` |
 | Serve shell ทาง HTTP (Tier 2) | `thclaws --serve --gui-shell <id> --port 8080` |
@@ -633,7 +630,7 @@ permission และ CLI สำหรับพัฒนา ล้วนอธิ
 
 ## Troubleshooting
 
-**"Tab ของ shell ว่างเปล่า / spinner ค้าง"** — เปิด WebView
+**"แท็บ UI ว่างเปล่า / spinner ค้าง"** — เปิด WebView
 devtools (`THCLAWS_DEVTOOLS=1 thclaws`) แล้วดู console ของ iframe
 สาเหตุที่พบบ่อย: `index.html` ของ shell มี CSP เข้มที่บล็อก
 bridge script ที่ inject เข้าไป (Tier 3 เพิ่ม field manifest
@@ -647,8 +644,8 @@ gui-shell-tokens.json` URL ที่ไม่มี token จะ 404 ตาม d
 (ไม่มี auth challenge บอก)
 
 **"Shell เรียก tool ไม่ได้"** — Tier 3: manifest ไม่ได้ประกาศ
-`tools.invoke:<name>` เพิ่มเข้าไป restart thClaws (หรือกด
-`Refresh shells`) แล้วอนุมัติ permission ใหม่
+`tools.invoke:<name>` เพิ่มเข้าไป กด **Refresh** ใน picker และ **⟳**
+ใน shell แล้วอนุมัติ permission ใหม่
 
 **"Shell 2 ตัวใช้ storage ร่วมกัน"** — ไม่ควรเป็นไปได้ ตรวจว่า
 `manifest.json::id` ต่างกัน `storage` namespace แยกตาม id ถ้า id

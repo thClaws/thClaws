@@ -324,7 +324,9 @@ async fn run_shell_command(
 /// loop's cancel race. (public issue #194)
 ///
 /// Disarmed on the deliberate background-server path, where outliving the call
-/// is the entire point.
+/// is the entire point, and when the shell exits on its own, so a job the
+/// command put in the background (` &`, as the tool description tells models
+/// to do) keeps running.
 ///
 /// Windows has no process groups; the child goes into a kill-on-close Job
 /// Object instead ([`crate::util::KillOnCloseJob`]), which `cmd.exe`'s
@@ -545,10 +547,10 @@ async fn run_shell_command_inner(
         }
         _ => timeout(Duration::from_millis(timeout_ms), child.wait()).await,
     };
-    // A command that finished on its own may have launched an app
-    // (`start <url>`, `code .`, `explorer .`); on Windows that app sits in
-    // the job and would die with it. Only Stop and timeouts kill the tree.
-    #[cfg(windows)]
+    // A command that finished on its own may have started something meant to
+    // outlive it: an app (`start <url>`, `code .`) on Windows, or a
+    // backgrounded server (`nohup python3 -m http.server &`) anywhere. Only
+    // Stop and timeouts kill the tree.
     if matches!(wait_result, Ok(Ok(_))) {
         group.disarm();
     }
@@ -604,13 +606,13 @@ async fn run_shell_command_inner(
         }
         Ok(Err(e)) => Err(Error::Tool(format!("wait: {e}"))),
         Ok(Ok(status)) => {
-            // An app the command launched (`start "" app`) inherits the output
-            // pipes on Windows, so EOF only comes when the app closes; the
+            // Something the command started can inherit the output pipes, so
+            // EOF only comes when it exits: an app (`start "" app`) on
+            // Windows, or on Unix a background job such as
+            // `cd x && python3 -m http.server &`, where the subshell keeps
+            // stdout even though the server's own output is redirected. The
             // shell is done, so stop waiting shortly after it.
-            #[cfg(windows)]
             let grace = Duration::from_secs(2);
-            #[cfg(not(windows))]
-            let grace = Duration::MAX;
             let (stdout_bytes, stderr_bytes, held) =
                 OutputReader::collect(stdout_task, stderr_task, grace).await;
             let stdout = String::from_utf8_lossy(&stdout_bytes);
@@ -3021,6 +3023,51 @@ mod cancel_kills_the_tree {
         assert!(
             survivors.is_empty(),
             "cancel left the command running: {survivors:?}"
+        );
+    }
+
+    /// The game-book hang: `cd x && nohup server > log 2>&1 & sleep 1; curl …`.
+    /// `&&` binds tighter than `&`, so the backgrounded subshell keeps the
+    /// tool's stdout even though the server's own output is redirected. The
+    /// call used to wait for that pipe forever, and once it returned the
+    /// group kill took the server down with it.
+    #[tokio::test]
+    async fn background_job_neither_hangs_the_call_nor_dies_with_it() {
+        let marker = format!("32.{:05}", std::process::id() % 100000);
+        let dir = tempfile::tempdir().unwrap();
+        // No redirect on the sleep, so the pipe is held whether or not the
+        // shell execs the subshell's last command.
+        let cmd = format!("cd . && sleep {marker} & echo started");
+
+        let started = std::time::Instant::now();
+        let out = tokio::time::timeout(
+            Duration::from_secs(20),
+            super::run_shell_command_inner(&cmd, dir.path(), 30_000, false, None),
+        )
+        .await
+        .expect("the call must return while the background job runs")
+        .expect("a clean exit returns Ok");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(out.contains("started"), "lost the command's output: {out}");
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let ps = std::process::Command::new("ps")
+            .args(["-eo", "pid,command"])
+            .output()
+            .expect("ps");
+        let listing = String::from_utf8_lossy(&ps.stdout);
+        let alive: Vec<&str> = listing
+            .lines()
+            .filter(|l| l.contains(&marker) && !l.contains("sh -c"))
+            .collect();
+        for line in &alive {
+            if let Some(pid) = line.split_whitespace().next() {
+                let _ = std::process::Command::new("kill").arg(pid).status();
+            }
+        }
+        assert!(
+            !alive.is_empty(),
+            "the backgrounded job was killed when the call returned"
         );
     }
 }

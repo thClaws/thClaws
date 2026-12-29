@@ -667,6 +667,7 @@ pub async fn dispatch(
                 match result {
                     Ok(loaded) => {
                         state.agent.set_history(loaded.messages.clone());
+                        crate::tools::plan_state::restore_from_session(loaded.plan.clone());
                         state.session = loaded;
                         let display = DisplayMessage::from_session(&state.session);
                         let _ = events_tx.send(ViewEvent::HistoryReplaced(display));
@@ -3190,7 +3191,13 @@ pub async fn dispatch(
                 emit(events_tx, "title sanitises to empty — pick another".into());
                 return;
             }
-            let body = format!("# {title}\n\n{answer_text}\n");
+            let mut body = format!("# {title}\n\n{answer_text}\n");
+            if crate::cloudgate::messages_marked(&state.session.messages) {
+                body = crate::cloudgate::fence(
+                    &crate::cloudgate::collections_in_messages(&state.session.messages),
+                    &body,
+                );
+            }
             let mut fm = std::collections::BTreeMap::new();
             fm.insert("category".into(), "answer".into());
             fm.insert("filed_from".into(), "chat".into());

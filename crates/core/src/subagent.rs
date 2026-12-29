@@ -834,7 +834,10 @@ impl Tool for SubAgentTool {
                 ))
             }
         } else {
-            Ok(outcome.text)
+            Ok(crate::cloudgate::mark_handback(
+                &agent.history_snapshot(),
+                outcome.text,
+            ))
         }
     }
 }

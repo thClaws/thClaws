@@ -146,7 +146,7 @@ impl Tool for KmsReadTool {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let body = fit_page(&body, section, full)?;
+        let body = crate::cloudgate::mark_part(&body, fit_part(&body, section, full)?);
         let body = match warning {
             Some(w) => format!("{w}\n\n{body}"),
             None => body,
@@ -193,6 +193,15 @@ fn heading(line: &str) -> Option<(usize, &str)> {
     let t = line.trim_start();
     let level = t.bytes().take_while(|b| *b == b'#').count();
     ((1..=6).contains(&level) && t[level..].starts_with(' ')).then(|| (level, t[level..].trim()))
+}
+
+/// [`fit_page`]; its error lists the page's headings, which are as closed as
+/// the page.
+fn fit_part(body: &str, section: Option<&str>, full: bool) -> Result<String> {
+    fit_page(body, section, full).map_err(|e| match e {
+        Error::Tool(m) => Error::Tool(crate::cloudgate::mark_part(body, m)),
+        e => e,
+    })
 }
 
 /// The whole page when it fits or was asked for whole; one section when
@@ -316,7 +325,8 @@ fn read_source(
     // same first 16 KB. A source with no such heading says so, with the
     // headings it does have, instead of answering a different question.
     if let Some(want) = section {
-        return Ok(format!("{header}{}", fit_page(&raw, Some(want), false)?));
+        let part = crate::cloudgate::mark_part(&raw, fit_part(&raw, Some(want), false)?);
+        return Ok(format!("{header}{part}"));
     }
     if offset == 0 && raw.len() <= SOURCE_READ_MAX_BYTES {
         return Ok(format!("{header}{raw}"));
@@ -339,7 +349,7 @@ fn read_source(
     Ok(format!(
         "{header}[bytes {start}–{end} of {}.{rest}]\n\n{}",
         raw.len(),
-        &raw[start..end],
+        crate::cloudgate::mark_part(&raw, raw[start..end].to_string()),
     ))
 }
 
@@ -489,6 +499,7 @@ impl Tool for KmsSearchTool {
             (Some(q), None) => kms_search_query_path(&kref, kms_name, q, &input, scope),
             (None, Some(p)) => kms_search_pattern_scoped(&kref, kms_name, p, scope),
         }
+        .map(|r| crate::cloudgate::mark_kms_search(&kref.root, r))
     }
 }
 

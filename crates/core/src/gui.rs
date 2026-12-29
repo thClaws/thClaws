@@ -1506,6 +1506,71 @@ fn run_gui_inner(
                     }
                     return;
                 }
+                if kind == "closed_folder_open" {
+                    let name = parsed
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if name.is_empty()
+                        || !native_confirm(
+                            "เปิดคลังให้ใช้ AI บนคลาวด์",
+                            &crate::closed_folder::open_question(&name),
+                            "เปิดให้ใช้",
+                            "ยกเลิก",
+                        )
+                    {
+                        let _ = proxy_for_bots.send_event(UserEvent::Dispatch(
+                            serde_json::json!({"type": "closed_folder_open_result", "ok": false, "declined": true}).to_string(),
+                        ));
+                        return;
+                    }
+                    let proxy = proxy_for_bots.clone();
+                    let bridge = bridge_for_ipc.clone();
+                    std::thread::spawn(move || {
+                        let r = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .map_err(|e| e.to_string())
+                            .and_then(|rt| rt.block_on(crate::closed_folder::open_collection(&name)));
+                        let frame = match r {
+                            Ok(()) => serde_json::json!({"type": "closed_folder_open_result", "ok": true, "name": name}),
+                            Err(e) => serde_json::json!({"type": "closed_folder_open_result", "ok": false, "error": e}),
+                        };
+                        let _ = proxy.send_event(UserEvent::Dispatch(frame.to_string()));
+                        if let Ok(link) = bridge.lock() {
+                            if let Some(b) = link.as_ref() {
+                                b.send(r#"{"type":"closed_folder_status"}"#.to_string());
+                            }
+                        }
+                    });
+                    return;
+                }
+                if kind == "closed_folder_release" {
+                    let Some(root) = host_root_for_ipc.as_ref() else {
+                        return;
+                    };
+                    let frame = if native_confirm(
+                        "ปลดล็อกโฟลเดอร์",
+                        &crate::closed_folder::release_question(root),
+                        "ปลดล็อก",
+                        "ยกเลิก",
+                    ) {
+                        match crate::closed_folder::release_at(root) {
+                            Ok(()) => serde_json::json!({"type": "closed_folder_release_result", "ok": true}),
+                            Err(e) => serde_json::json!({"type": "closed_folder_release_result", "ok": false, "error": e}),
+                        }
+                    } else {
+                        serde_json::json!({"type": "closed_folder_release_result", "ok": false, "declined": true})
+                    };
+                    let _ = proxy_for_bots.send_event(UserEvent::Dispatch(frame.to_string()));
+                    if let Ok(link) = bridge_for_ipc.lock() {
+                        if let Some(bridge) = link.as_ref() {
+                            bridge.send(r#"{"type":"closed_folder_status"}"#.to_string());
+                        }
+                    }
+                    return;
+                }
                 if kind == "pick_directory" {
                     let start_dir = parsed
                         .get("start")
@@ -1743,6 +1808,53 @@ fn run_gui_inner(
                             }
                         }
                     }
+                }
+                if msg.get("type").and_then(|t| t.as_str()) == Some("closed_folder_open") {
+                    let name = msg.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    if name.is_empty()
+                        || !native_confirm(
+                            "เปิดคลังให้ใช้ AI บนคลาวด์",
+                            &crate::closed_folder::open_question(&name),
+                            "เปิดให้ใช้",
+                            "ยกเลิก",
+                        )
+                    {
+                        (ipc_ctx.dispatch)(
+                            serde_json::json!({"type": "closed_folder_open_result", "ok": false, "declined": true}).to_string(),
+                        );
+                        return;
+                    }
+                    let dispatch = ipc_ctx.dispatch.clone();
+                    tokio::spawn(async move {
+                        let frame = match crate::closed_folder::open_collection(&name).await {
+                            Ok(()) => serde_json::json!({"type": "closed_folder_open_result", "ok": true, "name": name}),
+                            Err(e) => serde_json::json!({"type": "closed_folder_open_result", "ok": false, "error": e}),
+                        };
+                        dispatch(frame.to_string());
+                    });
+                    return;
+                }
+                if msg.get("type").and_then(|t| t.as_str()) == Some("closed_folder_release") {
+                    let dir = crate::closed_folder::root();
+                    let frame = if native_confirm(
+                        "ปลดล็อกโฟลเดอร์",
+                        &crate::closed_folder::release_question(&dir),
+                        "ปลดล็อก",
+                        "ยกเลิก",
+                    ) {
+                        match crate::closed_folder::release_at(&dir) {
+                            Ok(()) => serde_json::json!({"type": "closed_folder_release_result", "ok": true}),
+                            Err(e) => serde_json::json!({"type": "closed_folder_release_result", "ok": false, "error": e}),
+                        }
+                    } else {
+                        serde_json::json!({"type": "closed_folder_release_result", "ok": false, "declined": true})
+                    };
+                    (ipc_ctx.dispatch)(frame.to_string());
+                    let _ = crate::ipc::handle_ipc(
+                        serde_json::json!({"type": "closed_folder_status"}),
+                        &ipc_ctx,
+                    );
+                    return;
                 }
                 if msg.get("type").and_then(|t| t.as_str()) == Some("workspace_trust") {
                     let dir = std::env::current_dir().unwrap_or_default();

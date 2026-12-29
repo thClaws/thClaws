@@ -226,6 +226,11 @@ impl MemoryStore {
 
             if used + bounded.len() > MEMORY_TOTAL_INLINE_BYTES {
                 // Out of budget — replace body with on-demand pointer.
+                // Its name and description still go out, so the mark does too.
+                if body.contains(crate::cloudgate::MARK) {
+                    section =
+                        crate::cloudgate::fence(&crate::cloudgate::collections_in(body), &section);
+                }
                 section.push_str(&format!(
                     "\n\n_(body deferred — {} bytes; call `MemoryRead(name: \"{}\")` to fetch.)_",
                     bounded.len(),
@@ -394,8 +399,13 @@ pub fn write_entry(store: &MemoryStore, name: &str, content: &str) -> Result<Pat
     std::fs::write(&path, serialized.as_bytes())
         .map_err(|e| Error::Tool(format!("write {}: {e}", path.display())))?;
 
-    // Auto-update MEMORY.md so the index stays consistent.
-    let description = fm.get("description").cloned().unwrap_or_default();
+    // Auto-update MEMORY.md so the index stays consistent. The index carries no
+    // mark, so an entry with closed text is listed by name only.
+    let description = fm
+        .get("description")
+        .filter(|_| !body.contains(crate::cloudgate::MARK))
+        .cloned()
+        .unwrap_or_default();
     update_memory_index_bullet(store, &stem, &description)?;
     Ok(path)
 }

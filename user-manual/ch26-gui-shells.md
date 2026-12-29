@@ -53,47 +53,42 @@ elsewhere — phone, teammate, headless server.
 
 ## Mode A — open a shell in the desktop GUI
 
-### Tier 1 — built-in only
-
 1. Launch thClaws (`thclaws` or `cargo run --features gui --bin
    thclaws`).
-2. Click **"+ New Tab" → "Open Session Explorer"**. (Tier 1 ships one
-   built-in shell wired directly into the new-tab menu; the picker
-   for choosing between shells lands in Tier 2.)
-3. The tab opens with the Session Explorer UI rendered inside.
-   Click a session in the left rail, click a tool-call node in the
-   tree to expand it, click "Summarise" to have the agent describe
-   the call in one line.
-4. Close the tab → the shell's session is persisted at
-   `./.thclaws/state/sessions/<id>.jsonl` (same place as Chat/Terminal
-   sessions, with an extra `shell: { id, version }` metadata field
-   — still `cat`-able).
-5. Reopen later → choose the same session from the Sessions browser;
-   it relaunches the shell with the prior state.
+2. Click the **UI** tab (sparkle icon) in the tab bar. It opens a
+   **picker grid** headed **GUI Shell**, showing every installed
+   shell — built-ins, user-level (`~/.config/thclaws/gui-shell/`),
+   and project-level (`./.thclaws/gui-shell/`).
+3. Each card shows the icon, name, version, the `--gui-shell <id>`
+   flag (click to copy), the source (`builtin` / `user` / `project`),
+   its first declared permissions, and a **Set as default** button.
+4. Click a card → the shell replaces the picker in the UI tab. The
+   tab keeps showing it when you switch away and back. Use the
+   **← shells** breadcrumb above it to return to the picker and pick
+   a different one. Mode A shows one shell at a time.
+5. **Refresh** (top right of the picker) rescans the discovery folders
+   for shells that were added or removed, without restarting thClaws.
+   It does not reload a shell that is already open.
 
-### Tier 2 — picker + custom shells
+### Reloading a shell after editing it
 
-After Tier 2:
+When you (or the agent) change a shell's files, the open shell still
+shows the old version. Click the faint **⟳** button in the top-right
+corner of the running shell (tooltip: "Reload this shell from disk")
+to load the new files. Reloading restarts the shell, so anything the
+shell sends to the agent when it starts is sent again.
 
-1. **"+ New Tab" → "GUI Shell"** opens a **picker grid** showing
-   every installed shell — built-ins, user-level (`~/.config/
-   thclaws/gui-shell/`), and project-level (`./.thclaws/gui-shell/`).
-2. Each card shows icon, name, version, source (`builtin` / `user` /
-   `project`), declared permissions, and any past sessions for that
-   shell with one-click resume.
-3. Click a card → the picked shell replaces the picker in the Shell
-   tab. Mode A is single-shell-at-a-time as of v0.24 — multi-instance
-   shell tabs are still pending in a later release. (Multi-tenant
-   `--serve` for hosting one shell to many users HAS shipped — see
-   "Multi-tenant" below.) Use the "shells" breadcrumb to return to
-   the picker and pick a different shell.
-4. **"Refresh shells"** button rescans the discovery folders without
-   restarting thClaws.
+When the agent builds a shell for you, it writes the text files with
+its `GuiShellCreate` and `GuiShellWriteFile` tools; its ordinary
+Write/Edit tools cannot write under `.thclaws/`. Those two tools take
+text only, so images, audio and 3D models are copied into the shell
+folder with Bash. To see the folder in the **Files** tab, click the
+eye icon next to the path ("Show dotfiles").
 
 ### Setting a default shell
 
-If you always want a specific shell to open when you click "New GUI
-Shell", set it in `settings.json`:
+If you always want a specific shell to open when you click the **UI**
+tab, click **Set as default** on its card, or set it in `settings.json`:
 
 ```jsonc
 // ./.thclaws/settings.json  (project — wins)
@@ -106,7 +101,7 @@ Long form, when desktop and serve defaults should differ:
 ```jsonc
 {
   "guiShell": {
-    "tabDefault":   "session-explorer",   // for Mode A "New Shell"
+    "tabDefault":   "session-explorer",   // for Mode A (the UI tab)
     "serveDefault": "my-image-bot"      // for Mode B --serve fallback
   }
 }
@@ -322,7 +317,7 @@ Minimum `manifest.json`:
 }
 ```
 
-Then in the GUI: open the picker, click **"Refresh shells"** —
+Then in the GUI: open the **UI** tab, click **Refresh** —
 your shell appears alongside the built-ins.
 
 **Project shell overrides a user shell** with the same id. Useful
@@ -526,7 +521,10 @@ Declare what your shell does in `manifest.json::permissions`:
 | `session.read` / `session.list` / `session.write` | `thclaws.sessions.*` |
 
 Declaring any `tools.invoke:<name>` **restricts** the shell to just those
-tools (`tools.invoke:*` = all); declaring none leaves it unrestricted.
+tools (`tools.invoke:*` = all). A shell you installed or wrote that
+declares none can still call tools, but every call goes through the
+approval window, read-only tools included. Built-in shells are not
+affected.
 
 Users see this list before installing. Anything not declared throws
 at call time.
@@ -637,9 +635,9 @@ What is **not** protected:
 
 | Goal | Command / location |
 |---|---|
-| Try Session Explorer now (Tier 1) | thClaws GUI → New Tab → Open Session Explorer |
-| Open the shell picker (Tier 2) | thClaws GUI → New Tab → GUI Shell |
-| Set default shell for "New Shell" | `"guiShell": "<id>"` in `settings.json` |
+| Open the shell picker | thClaws GUI → **UI** tab |
+| Reload an open shell after editing it | **⟳** in the shell's top-right corner |
+| Set the default shell for the UI tab | **Set as default** on its card, or `"guiShell": "<id>"` in `settings.json` |
 | Install someone's shell (manual) | drop folder in `~/.config/thclaws/gui-shell/<id>/` → Refresh |
 | Install from git (Tier 3) | `thclaws shell install <git-url>` |
 | Serve a shell over HTTP (Tier 2) | `thclaws --serve --gui-shell <id> --port 8080` |
@@ -654,7 +652,7 @@ What is **not** protected:
 
 ## Troubleshooting
 
-**"Shell tab is blank / spinner forever"** — open the WebView
+**"UI tab is blank / spinner forever"** — open the WebView
 devtools (`THCLAWS_DEVTOOLS=1 thclaws`) and check the iframe's
 console. Common causes: shell's `index.html` has a strict CSP that
 blocks the injected bridge script (Tier 3 adds a manifest
@@ -668,8 +666,9 @@ the launcher's stdout; if you lost it, check
 404 by design (no auth challenge advertised).
 
 **"Shell can't call a tool"** — Tier 3: manifest didn't declare
-`tools.invoke:<name>`. Add it, restart thClaws (or `Refresh
-shells`), re-approve the new permission.
+`tools.invoke:<name>`, so each call asks for approval (and is refused
+where approvals are automatic). Add it, click **Refresh** in the picker
+and **⟳** in the shell, and re-approve the new permission.
 
 **"Two shells share storage"** — they shouldn't. Confirm they have
 distinct `manifest.json::id` values; `storage` is namespaced by

@@ -233,7 +233,7 @@ context ที่มี **`?`** คือค่าที่ provider ไม่�
 | `anthropic/claude-fable-5.1` | 1M | $12.50 | — | $62.50 |
 | `anthropic/claude-fable-5.2` | 1M | $10.00 | — | $50.00 |
 | `anthropic/claude-haiku-4.5` | 200k | $1.25 | $0.12 | $6.25 |
-| `anthropic/claude-haiku-5.5` | 1M | $0.12 | — | $0.62 |
+| `anthropic/claude-haiku-5.5` | 1M | $0.62 | $0.06 | $3.12 |
 | `anthropic/claude-opus-4.1` | 200k | $18.75 | $1.88 | $93.75 |
 | `anthropic/claude-opus-4.5` | 200k | $6.25 | $0.62 | $31.25 |
 | `anthropic/claude-opus-4.6` | 1M | $6.25 | $0.62 | $31.25 |

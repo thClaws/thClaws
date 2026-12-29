@@ -160,7 +160,17 @@ pub async fn handle_mcp_message(registry: Arc<ToolRegistry>, message: &Value) ->
             let Some(tool) = registry.get(name) else {
                 return jsonrpc_error(id, -32601, &format!("unknown tool '{name}'"));
             };
-            match tool.call(arguments).await {
+            // Whatever this bridge returns goes to the cloud model behind the
+            // command line, so closed text is replaced here as in the agent loop.
+            let result = tool
+                .call(arguments)
+                .await
+                .map(crate::types::ToolResultContent::Text);
+            let (result, notice) = crate::cloudgate::screen("agent/claude", result);
+            if let Some(n) = notice {
+                eprintln!("[closed] {n}");
+            }
+            match result.map(|c| c.to_text()) {
                 Ok(text) => json!({
                     "jsonrpc": "2.0",
                     "id": id,

@@ -34,6 +34,11 @@ type PendingRequest = {
   /// Set when a rule asks for this one call: who wrote it and its reason,
   /// e.g. "Org policy: …" or "Your personal rules: …".
   policy: string | null;
+  // The call would send closed-collection text off this machine.
+  closed: boolean;
+  // The first closed document in this folder: use it (locks the folder to
+  // local models) or not.
+  folder: boolean;
 };
 
 function originLabel(o: AgentOrigin): string {
@@ -138,6 +143,8 @@ export function ApprovalModal() {
               originator,
               payment: (msg.payment as PaymentInfo | undefined) ?? null,
               policy: typeof msg.policy === "string" ? msg.policy : null,
+              closed: msg.closed === true,
+              folder: msg.folder === true,
             },
           ];
         });
@@ -191,7 +198,13 @@ export function ApprovalModal() {
           style={{ borderColor: "var(--border)" }}
         >
           <span style={{ color: originAccent(current.originator) }}>●</span>
-          <span>{originLabel(current.originator)} wants to run</span>
+          <span>
+            {current.folder
+              ? "ใช้เอกสารจากคลังที่ปิดไว้ในโฟลเดอร์นี้ไหม?"
+              : current.closed
+                ? "ส่งข้อความจากเอกสารที่ปิดไว้ออกนอกเครื่องไหม?"
+                : `${originLabel(current.originator)} wants to run`}
+          </span>
           <code
             className="px-1.5 py-0.5 rounded text-xs font-mono"
             style={{ background: "var(--bg-secondary)" }}
@@ -207,7 +220,17 @@ export function ApprovalModal() {
               color: "var(--text-primary)",
             }}
           >
-            Needs your approval for this call: <strong>{current.policy}</strong>
+            {current.folder ? (
+              <div className="whitespace-pre-wrap">{current.policy}</div>
+            ) : current.closed ? (
+              <div className="whitespace-pre-wrap">
+                {current.policy.split("\n").slice(1).join("\n")}
+              </div>
+            ) : (
+              <>
+                Needs your approval for this call: <strong>{current.policy}</strong>
+              </>
+            )}
           </div>
         )}
         <pre
@@ -228,8 +251,18 @@ export function ApprovalModal() {
             className="text-xs px-3 py-1.5 rounded hover:bg-white/5"
             style={{ color: "var(--text-secondary)" }}
           >
-            Deny
+            {current.folder ? "ไม่ใช้เอกสารนี้" : current.closed ? "ไม่ส่ง" : "Deny"}
           </button>
+          {current.closed && !current.folder && (
+            <button
+              onClick={() => respond("allow_for_session")}
+              className="text-xs px-3 py-1.5 rounded hover:bg-white/5"
+              style={{ color: "var(--text-primary)" }}
+              title={`${current.tool_name}: ส่งข้อความจากคลังนี้ได้ตลอดแชตนี้`}
+            >
+              ส่งได้ตลอดแชตนี้
+            </button>
+          )}
           {showAllowForSession && (
             <button
               onClick={() => respond("allow_for_session")}
@@ -249,7 +282,11 @@ export function ApprovalModal() {
             }}
             autoFocus={!current.policy}
           >
-            Allow
+            {current.folder
+              ? "ใช้เอกสารนี้ (โฟลเดอร์จะใช้ได้เฉพาะโมเดลในเครื่อง)"
+              : current.closed
+                ? "ส่งครั้งนี้"
+                : "Allow"}
           </button>
         </div>
         {queue.length > 1 && (

@@ -129,6 +129,13 @@ pub struct AppConfig {
     /// Extra paths the confined Bash must NOT read. settings.json
     /// `bash.sandbox_deny_read`.
     pub bash_sandbox_deny_read: Vec<String>,
+    /// Models this box runs itself (settings.json `localModels`, plus
+    /// `THCLAWS_LOCAL_MODELS`). Only these may see text from a document
+    /// collection closed to cloud AI — see `cloudgate`.
+    pub local_models: Vec<String>,
+    /// `closedCollections.askAlways`: ask before every off-box tool call in
+    /// a chat holding closed-collection text, not only when it carries that text.
+    pub closed_ask_always: bool,
 
     /// Maximum agent loop iterations per turn (0 = unlimited).
     /// Default 200 — high enough for complex multi-step tasks.
@@ -701,6 +708,8 @@ impl Default for AppConfig {
             bash_sandbox: "workspace".to_string(),
             bash_sandbox_write_paths: Vec::new(),
             bash_sandbox_deny_read: Vec::new(),
+            local_models: Vec::new(),
+            closed_ask_always: false,
             // 50 tool-use rounds is enough for everything short of
             // teammate-orchestrated multi-agent flows, and surfaces
             // runaway loops earlier than the old 200.
@@ -896,6 +905,14 @@ pub struct ProjectConfig {
     /// mandates, never auto-run headless.
     #[serde(rename = "paymentTools")]
     pub payment_tools: Option<Vec<String>>,
+    #[serde(rename = "localModels")]
+    pub local_models: Option<Vec<String>>,
+    #[serde(
+        rename = "closedCollections",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub closed_collections: Option<ClosedCollectionsConfig>,
     /// Standing payment mandates: the only way `-p` can pay.
     #[serde(rename = "paymentMandates")]
     pub payment_mandates: Option<Vec<crate::payments::MandateConfig>>,
@@ -1137,6 +1154,8 @@ impl Default for ProjectConfig {
             ask_tools: None,
             payments_enabled: None,
             payment_tools: None,
+            local_models: None,
+            closed_collections: None,
             payment_mandates: None,
             payment_allowed_sources: None,
             payment_agents: None,
@@ -1388,6 +1407,11 @@ pub mod trust {
                 .map(str::trim)
                 .filter(|s| !s.is_empty()),
         ]);
+        if let Some(m) = pc.local_models.as_ref().filter(|m| !m.is_empty()) {
+            if let Some(a) = gated.as_array_mut() {
+                a.push(serde_json::json!(m));
+            }
+        }
         // Appended only when set, so folders trusted before it was gated
         // keep their fingerprint.
         if let Some(tab) = pc.gui_shell.as_ref().and_then(|g| g.tab_default()) {
@@ -1618,6 +1642,9 @@ impl ProjectConfig {
     /// which is what a tighter project value is measured against.
     pub fn strip_untrusted(&mut self, base: &AppConfig) -> Vec<&'static str> {
         let mut dropped = Vec::new();
+        if self.local_models.take().is_some_and(|m| !m.is_empty()) {
+            dropped.push("localModels");
+        }
         if let Some(h) = self.hooks.take() {
             if h != crate::hooks::HooksConfig::default() {
                 dropped.push("hooks");
@@ -2335,6 +2362,12 @@ impl ProjectConfig {
         );
         if let Some(ref kms) = self.kms {
             config.kms_active = kms.active.clone();
+        }
+        if let Some(a) = self.closed_collections.as_ref().and_then(|c| c.ask_always) {
+            config.closed_ask_always = a;
+        }
+        if let Some(ref m) = self.local_models {
+            config.local_models = m.clone();
         }
         if let Some(ref bash) = self.bash {
             if let Some(ref s) = bash.sandbox {
@@ -4915,4 +4948,10 @@ mod tests {
             "an edit after trust withholds only the fingerprinted settings"
         );
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClosedCollectionsConfig {
+    #[serde(rename = "askAlways", default, skip_serializing_if = "Option::is_none")]
+    pub ask_always: Option<bool>,
 }

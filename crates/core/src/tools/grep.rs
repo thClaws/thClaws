@@ -51,6 +51,8 @@ impl Tool for GrepTool {
             .map_err(|e| Error::Tool(format!("glob filter: {e}")))?;
 
         let mut results: Vec<String> = Vec::new();
+        let (mut marked, mut colls) = (false, Vec::<String>::new());
+        let mut unnamed = false;
         let walker = read_walker(&base, include_hidden).build();
 
         for entry in walker.flatten() {
@@ -71,14 +73,29 @@ impl Tool for GrepTool {
             let Ok(contents) = std::fs::read_to_string(path) else {
                 continue;
             };
+            let closed = contents.contains(crate::cloudgate::MARK);
             for (i, line) in contents.lines().enumerate() {
                 if re.is_match(line) {
+                    if closed {
+                        marked = true;
+                        unnamed |= !crate::cloudgate::marks_named(&contents);
+                        for c in crate::cloudgate::collections_in(&contents) {
+                            if !colls.contains(&c) {
+                                colls.push(c);
+                            }
+                        }
+                    }
                     results.push(format!("{}:{}:{}", path.display(), i + 1, line));
                 }
             }
         }
         results.sort();
-        Ok(results.join("\n"))
+        let out = results.join("\n");
+        Ok(if marked {
+            crate::cloudgate::cover(&colls, unnamed, out)
+        } else {
+            out
+        })
     }
 }
 

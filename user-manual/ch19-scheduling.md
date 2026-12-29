@@ -172,7 +172,8 @@ This list is hardcoded in v1 — no `.gitignore` integration yet. If you need fi
 | Path | Contents |
 |---|---|
 | `~/.config/thclaws/schedules.json` | The schedule store. Hand-editable. |
-| `~/.local/share/thclaws/logs/<id>/<ts>.log` | One file per fire — combined stdout + stderr from the spawned `thclaws --print`. |
+| `<cwd>/.thclaws/schedule/<id>/<ts>.md` | The result of each fire (the agent's answer), in the schedule's folder. |
+| `~/.local/share/thclaws/logs/<id>/<ts>.log` | One diagnostic log per fire from the spawned `thclaws --print`. |
 | `~/.local/state/thclaws/scheduler.pid` | Daemon PID file. Used by `schedule status` and the double-daemon guard. |
 | `~/Library/LaunchAgents/sh.thclaws.scheduler.plist` (macOS) | launchd supervisor file. Written by `schedule install`. |
 | `~/.config/systemd/user/thclaws-scheduler.service` (Linux) | systemd-user unit. Written by `schedule install`. |

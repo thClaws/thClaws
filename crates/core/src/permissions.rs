@@ -294,6 +294,57 @@ pub trait ApprovalSink: Send + Sync {
     fn can_ask_a_person(&self) -> bool {
         false
     }
+
+    /// A call that would carry text from a collection closed to cloud AI off
+    /// this machine (`cloudgate`). `Allow` = this once, `AllowForSession` =
+    /// this tool for the rest of the chat. Default Deny: schedules, channels
+    /// and auto-approve have nobody who can answer.
+    async fn approve_closed(
+        &self,
+        _req: &ApprovalRequest,
+        _reason: &str,
+        _timeout: std::time::Duration,
+    ) -> ApprovalDecision {
+        ApprovalDecision::Deny
+    }
+
+    /// The first closed document in a folder: use it, which locks the folder
+    /// to local models, or not. Nobody to ask is "not".
+    async fn approve_folder_lock(
+        &self,
+        _req: &ApprovalRequest,
+        _question: &str,
+        _timeout: std::time::Duration,
+    ) -> ApprovalDecision {
+        ApprovalDecision::Deny
+    }
+
+    /// Whether the person already allowed `tool` for this chat.
+    fn closed_allowed_for_chat(&self, _tool: &str) -> bool {
+        false
+    }
+
+    fn allow_closed_for_chat(&self, _tool: &str) {}
+}
+
+/// Tools a person allowed for this chat in a closed-collection ask.
+#[derive(Default)]
+pub struct ClosedAllowed(Mutex<std::collections::HashSet<String>>);
+
+impl ClosedAllowed {
+    pub fn has(&self, tool: &str) -> bool {
+        self.0.lock().map(|s| s.contains(tool)).unwrap_or(false)
+    }
+    pub fn add(&self, tool: &str) {
+        if let Ok(mut s) = self.0.lock() {
+            s.insert(tool.to_string());
+        }
+    }
+    pub fn clear(&self) {
+        if let Ok(mut s) = self.0.lock() {
+            s.clear();
+        }
+    }
 }
 
 /// Always-allow sink. Matches `PermissionMode::Auto` behavior but can also be
@@ -391,6 +442,7 @@ impl ApprovalSink for ScriptedApprover {
 /// Supports `y/yes`, `n/no`, and `yolo` (= AllowForSession). Uses
 /// `tokio::task::spawn_blocking` so the blocking I/O doesn't starve other tasks.
 pub struct ReplApprover {
+    closed_allowed: ClosedAllowed,
     session_allowed: AtomicBool,
     budgets: Arc<crate::payments::Budgets>,
 }
@@ -406,6 +458,7 @@ impl Default for ReplApprover {
         Self {
             session_allowed: AtomicBool::new(false),
             budgets: crate::payments::Budgets::new(),
+            closed_allowed: ClosedAllowed::default(),
         }
     }
 }
@@ -419,6 +472,68 @@ impl ApprovalSink for ReplApprover {
     fn reset_session_flag(&self) {
         self.session_allowed.store(false, Ordering::Relaxed);
         self.budgets.clear();
+        self.closed_allowed.clear();
+    }
+
+    fn closed_allowed_for_chat(&self, tool: &str) -> bool {
+        self.closed_allowed.has(tool)
+    }
+
+    fn allow_closed_for_chat(&self, tool: &str) {
+        self.closed_allowed.add(tool)
+    }
+
+    async fn approve_folder_lock(
+        &self,
+        _req: &ApprovalRequest,
+        question: &str,
+        _timeout: std::time::Duration,
+    ) -> ApprovalDecision {
+        let prompt = format!(
+            "\n\x1b[33m{question}\x1b[0m\n\x1b[90m[n] ไม่ใช้เอกสารนี้ / [y] ใช้เอกสารนี้ (โฟลเดอร์จะใช้ได้เฉพาะโมเดลในเครื่อง) ▸ \x1b[0m"
+        );
+        let answer = tokio::task::spawn_blocking(move || {
+            use std::io::{BufRead, Write};
+            let _ = std::io::stdout().write_all(prompt.as_bytes());
+            let _ = std::io::stdout().flush();
+            let mut line = String::new();
+            let _ = std::io::stdin().lock().read_line(&mut line);
+            line.trim().to_lowercase()
+        })
+        .await
+        .unwrap_or_default();
+        match answer.as_str() {
+            "y" | "yes" => ApprovalDecision::Allow,
+            _ => ApprovalDecision::Deny,
+        }
+    }
+
+    async fn approve_closed(
+        &self,
+        req: &ApprovalRequest,
+        reason: &str,
+        _timeout: std::time::Duration,
+    ) -> ApprovalDecision {
+        let preview = req.summary.clone().unwrap_or_default();
+        let prompt = format!(
+            "\n\x1b[33m{reason}\n  ({} {preview})\x1b[0m\n\x1b[90m[n] ไม่ส่ง / [y] ส่งครั้งนี้ / [c] ส่งได้ตลอดแชตนี้ ▸ \x1b[0m",
+            req.tool_name
+        );
+        let answer = tokio::task::spawn_blocking(move || {
+            use std::io::{BufRead, Write};
+            let _ = std::io::stdout().write_all(prompt.as_bytes());
+            let _ = std::io::stdout().flush();
+            let mut line = String::new();
+            let _ = std::io::stdin().lock().read_line(&mut line);
+            line.trim().to_lowercase()
+        })
+        .await
+        .unwrap_or_default();
+        match answer.as_str() {
+            "y" | "yes" => ApprovalDecision::Allow,
+            "c" | "chat" => ApprovalDecision::AllowForSession,
+            _ => ApprovalDecision::Deny,
+        }
     }
 
     fn payment_budgets(&self) -> Option<Arc<crate::payments::Budgets>> {
@@ -537,6 +652,14 @@ pub struct GuiApprovalRequest {
     /// The request timed out; the frontend drops its modal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub expired: bool,
+    /// The call would send text from a collection closed to cloud AI off
+    /// this machine: the modal offers "allow for this chat".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
+    /// The first closed document in a folder: "use it (locks the folder)"
+    /// or "don't use it".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folder: bool,
 }
 
 impl GuiApprovalRequest {
@@ -563,6 +686,12 @@ impl GuiApprovalRequest {
         }
         if let Some(r) = &self.policy {
             v["policy"] = Value::String(r.clone());
+        }
+        if self.closed {
+            v["closed"] = Value::Bool(true);
+        }
+        if self.folder {
+            v["folder"] = Value::Bool(true);
         }
         v
     }
@@ -603,6 +732,7 @@ pub struct GuiApprover {
     /// Whether anyone is there to answer right now (multiuser: the member
     /// has a browser tab open). `None` = assume yes, as on the desktop.
     presence: Mutex<Option<Presence>>,
+    closed_allowed: ClosedAllowed,
 }
 
 type Presence = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -621,6 +751,7 @@ impl GuiApprover {
             session_allowed: AtomicBool::new(false),
             budgets: crate::payments::Budgets::new(),
             presence: Mutex::new(None),
+            closed_allowed: ClosedAllowed::default(),
         });
         (approver, rx)
     }
@@ -673,6 +804,52 @@ impl GuiApprover {
         );
     }
 
+    async fn ask_person(
+        &self,
+        req: &ApprovalRequest,
+        reason: &str,
+        timeout: std::time::Duration,
+        closed: bool,
+        folder: bool,
+    ) -> ApprovalDecision {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (resp_tx, resp_rx) = oneshot::channel();
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.insert(id, resp_tx);
+        }
+        let out = GuiApprovalRequest {
+            id,
+            tool_name: req.tool_name.clone(),
+            input: req.input.clone(),
+            summary: req.summary.clone(),
+            originator: req.originator.clone(),
+            payment: None,
+            policy: Some(reason.to_string()),
+            expired: false,
+            closed,
+            folder,
+        };
+        if let Ok(mut u) = self.unresolved.lock() {
+            u.insert(id, out.clone());
+        }
+        if self.tx.send(out.clone()).is_err() {
+            self.forget(id);
+            return ApprovalDecision::Deny;
+        }
+        match tokio::time::timeout(timeout, resp_rx).await {
+            Ok(Ok(d)) => d,
+            Ok(Err(_)) => ApprovalDecision::Deny,
+            Err(_) => {
+                self.forget(id);
+                let _ = self.tx.send(GuiApprovalRequest {
+                    expired: true,
+                    ..out
+                });
+                ApprovalDecision::Deny
+            }
+        }
+    }
+
     fn forget(&self, id: u64) {
         if let Ok(mut p) = self.pending.lock() {
             p.remove(&id);
@@ -702,6 +879,42 @@ impl ApprovalSink for GuiApprover {
     fn reset_session_flag(&self) {
         self.session_allowed.store(false, Ordering::Relaxed);
         self.budgets.clear();
+        self.closed_allowed.clear();
+    }
+
+    fn closed_allowed_for_chat(&self, tool: &str) -> bool {
+        self.closed_allowed.has(tool)
+    }
+
+    fn allow_closed_for_chat(&self, tool: &str) {
+        self.closed_allowed.add(tool)
+    }
+
+    /// Multiuser (a presence check is set) refuses: one member must not
+    /// release a shared box's closed text.
+    async fn approve_closed(
+        &self,
+        req: &ApprovalRequest,
+        reason: &str,
+        timeout: std::time::Duration,
+    ) -> ApprovalDecision {
+        if self.presence.lock().map(|p| p.is_some()).unwrap_or(true) {
+            return ApprovalDecision::Deny;
+        }
+        self.ask_person(req, reason, timeout, true, false).await
+    }
+
+    /// Multiuser refuses: one member must not lock a shared folder.
+    async fn approve_folder_lock(
+        &self,
+        req: &ApprovalRequest,
+        question: &str,
+        timeout: std::time::Duration,
+    ) -> ApprovalDecision {
+        if self.presence.lock().map(|p| p.is_some()).unwrap_or(true) {
+            return ApprovalDecision::Deny;
+        }
+        self.ask_person(req, question, timeout, true, true).await
     }
 
     fn payment_budgets(&self) -> Option<Arc<crate::payments::Budgets>> {
@@ -726,6 +939,8 @@ impl ApprovalSink for GuiApprover {
             payment: Some(crate::payments::gui_payload(req)),
             policy: None,
             expired: false,
+            closed: false,
+            folder: false,
         };
         if let Ok(mut u) = self.unresolved.lock() {
             u.insert(id, out.clone());
@@ -760,40 +975,10 @@ impl ApprovalSink for GuiApprover {
         reason: &str,
         timeout: std::time::Duration,
     ) -> ApprovalDecision {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (resp_tx, resp_rx) = oneshot::channel();
-        if let Ok(mut pending) = self.pending.lock() {
-            pending.insert(id, resp_tx);
-        }
-        let out = GuiApprovalRequest {
-            id,
-            tool_name: req.tool_name.clone(),
-            input: req.input.clone(),
-            summary: req.summary.clone(),
-            originator: req.originator.clone(),
-            payment: None,
-            policy: Some(reason.to_string()),
-            expired: false,
-        };
-        if let Ok(mut u) = self.unresolved.lock() {
-            u.insert(id, out.clone());
-        }
-        if self.tx.send(out.clone()).is_err() {
-            self.forget(id);
-            return ApprovalDecision::Deny;
-        }
-        match tokio::time::timeout(timeout, resp_rx).await {
-            // One call, not the session: AllowForSession sets no flag here.
-            Ok(Ok(ApprovalDecision::Deny)) | Ok(Err(_)) => ApprovalDecision::Deny,
-            Ok(Ok(_)) => ApprovalDecision::Allow,
-            Err(_) => {
-                self.forget(id);
-                let _ = self.tx.send(GuiApprovalRequest {
-                    expired: true,
-                    ..out
-                });
-                ApprovalDecision::Deny
-            }
+        // One call, not the session: AllowForSession sets no flag here.
+        match self.ask_person(req, reason, timeout, false, false).await {
+            ApprovalDecision::Deny => ApprovalDecision::Deny,
+            _ => ApprovalDecision::Allow,
         }
     }
 
@@ -817,6 +1002,8 @@ impl ApprovalSink for GuiApprover {
             payment: None,
             policy: None,
             expired: false,
+            closed: false,
+            folder: false,
         };
         if let Ok(mut u) = self.unresolved.lock() {
             u.insert(id, out.clone());
@@ -871,6 +1058,44 @@ mod tests {
         assert!(!a.can_ask_a_person());
         assert_eq!(
             a.approve_required(&req, "r", std::time::Duration::from_secs(1))
+                .await,
+            ApprovalDecision::Deny
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_ask_keeps_allow_for_this_chat_and_multiuser_refuses() {
+        let (g, mut rx) = GuiApprover::new();
+        let req = ApprovalRequest {
+            tool_name: "WebFetch".into(),
+            input: serde_json::json!({"url": "x"}),
+            summary: None,
+            originator: AgentOrigin::Main,
+        };
+        let g2 = g.clone();
+        let r = req.clone();
+        let t = tokio::spawn(async move {
+            g2.approve_closed(&r, "closed", std::time::Duration::from_secs(5))
+                .await
+        });
+        let out = rx.recv().await.unwrap();
+        assert!(out.closed && out.frame(false)["closed"] == true);
+        g.resolve(out.id, ApprovalDecision::AllowForSession);
+        assert_eq!(t.await.unwrap(), ApprovalDecision::AllowForSession);
+        assert!(!g.closed_allowed_for_chat("WebFetch"));
+        g.allow_closed_for_chat("WebFetch");
+        assert!(g.closed_allowed_for_chat("WebFetch"));
+        g.reset_session_flag();
+        assert!(!g.closed_allowed_for_chat("WebFetch"));
+        g.set_presence(|| true);
+        assert_eq!(
+            g.approve_closed(&req, "closed", std::time::Duration::from_secs(1))
+                .await,
+            ApprovalDecision::Deny
+        );
+        assert_eq!(
+            AutoApprover
+                .approve_closed(&req, "closed", std::time::Duration::from_secs(1))
                 .await,
             ApprovalDecision::Deny
         );

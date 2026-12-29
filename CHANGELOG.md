@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.162.0] — 2026-12-29
+
+Documents an owner keeps off cloud AI now stay on the machine: text from such a collection reaches only local models, and a folder that used it works with local models only until the owner opens the collection.
+
+### Added
+
+- **Collections closed to cloud AI (AIServer Suite).** Text from a collection whose owner did not allow cloud AI reaches only the models that run on the box. A cloud model gets a short notice instead, and the text keeps its mark through sub-agents, to-dos, memory, KMS, old chats, rooms, mail drafts and uploads.
+- **The folder rule.** The first time a closed document comes into a folder, thClaws asks "ใช้เอกสารนี้ (โฟลเดอร์จะใช้ได้เฉพาะโมเดลในเครื่อง)" or "ไม่ใช้เอกสารนี้". Once used, the folder and every folder inside it work with local models only, and `/cloud push`, `/cloud publish`, `/publish` and `/deploy` are refused there. "ไม่ใช้" holds until your next message. On a box where no cloud model can be reached, the folder locks without asking and the document is used, also on schedules, LINE and multiuser.
+- **The owner opens a collection from the window.** Settings lists the locked collections you own on the Suite with "เปิดให้คลัง … ใช้ AI บนคลาวด์", asked in the window's own dialog. "ปลดล็อกโฟลเดอร์" in Settings releases a folder; both are logged, and an organisation's policy can remove the release.
+- **`GuiShellCopyFile`** copies a workspace file into a GUI shell.
+
+### Fixed
+
+- **A backgrounded job in the Bash tool** (`npm run dev &`, a server) no longer hangs the call or dies with it.
+- **A new folder picked at startup** opens in the current layout from the first launch.
+- **Replies cut at the output limit** are continued on every provider, not only Anthropic (#257, thanks @pcaarvalho).
+- **Web UI on phones:** the trust prompt is not shown again after a refresh, and a tap made while the connection reconnects (such as approving a plan) is delivered (#244, #245).
+- **Claude 5.5 and 5.6 models** get adaptive thinking; GLM on DashScope is never sent thinking-off.
+- The chat says so when a turn stops at the tool-round cap; GUI shells point agents at the printed shell path; Settings no longer says Browser tools are on by default.
+
+### Limits of closed collections
+
+| | |
+|---|---|
+| The lock | A folder that used a closed collection, and every folder inside it, works with local models only, until the owner opens the collection or a person releases the folder in Settings (logged). |
+| Names built by a script | A command that builds a file name by itself, such as a Python script, can read a locked folder without being noticed. |
+| Deleted lock | The lock is the file `.thclaws/closed.json`. Commands by the AI that name it are not run, but if a person deletes it, or the AI deletes or moves the whole `.thclaws` folder, the folder is no longer locked. It prevents mistakes, not intent. |
+| Outside tools | Outside tools (MCP, plug-ins) see what the AI sends them. We do not check where they send it. |
+| `LITELLM_BASE_URL` by hand | If you set `LITELLM_BASE_URL` by hand, it must be the address the AI Server reports (normally `http://127.0.0.1:4000/v1`). Any other address counts as a cloud, and closed documents are not used. On an AI Server, leave it unset. |
+| Containers | thClaws in a container that reaches the AI Server by an address such as `172.17.0.1` or a service name does not use closed documents. Run it directly on the machine. |
+| `THCLAWS_LOCAL_MODELS` by hand | If thClaws gets no list of local models from an AI Server (an older version, for example), it trusts the list you set in `THCLAWS_LOCAL_MODELS`. If a name on it is routed to a cloud, text from closed collections goes there too. List only models that really run on the machine. |
+| No API keys | For customers with closed documents: without API keys, everybody on the box owns every collection and can open it for cloud AI. Switch keys on first. |
+| Copies | Files copied to another folder, or cloned without the `.thclaws` folder, are not locked. |
+| Unattended work | Schedules, LINE and multiuser answer without closed documents until that folder is locked. On a box with only local models they use them at once. |
+
+ข้อจำกัด (ภาษาไทย):
+- **ตัวล็อก:** โฟลเดอร์ที่เคยใช้เอกสารจากคลังที่ปิดไว้ รวมถึงโฟลเดอร์ย่อยข้างใน จะใช้ได้เฉพาะโมเดลในเครื่อง จนกว่าเจ้าของจะเปิดคลัง หรือมีคนปลดล็อกในหน้าตั้งค่า (มีบันทึกไว้)
+- **ชื่อไฟล์ที่สคริปต์สร้าง:** คำสั่งที่ประกอบชื่อไฟล์ขึ้นเอง เช่น สคริปต์ Python อาจอ่านโฟลเดอร์ที่ล็อกได้โดยระบบไม่รู้
+- **ลบตัวล็อก:** ไฟล์ .thclaws/closed.json คือตัวล็อก ระบบไม่รันคำสั่งของ AI ที่ระบุชื่อไฟล์นี้ แต่ถ้าคนลบไฟล์ หรือ AI ลบหรือย้ายทั้งโฟลเดอร์ .thclaws โฟลเดอร์จะไม่ถูกล็อกอีก ระบบนี้กันพลาด ไม่ได้กันคนที่ตั้งใจ
+- **เครื่องมือภายนอก:** เครื่องมือภายนอก (MCP, ปลั๊กอิน) เห็นข้อความที่ AI ส่งให้ ระบบนี้ไม่ได้ตรวจว่าเครื่องมือส่งต่อไปที่ใด
+- **ตั้ง LITELLM_BASE_URL เอง:** ถ้าตั้ง LITELLM_BASE_URL เอง ต้องตรงกับที่อยู่ที่ AI Server แจ้ง (ปกติ http://127.0.0.1:4000/v1) ที่อยู่อื่นถือเป็นคลาวด์ และจะไม่ใช้เอกสารจากคลังที่ปิดไว้ บนเครื่อง AI Server ไม่ต้องตั้งเอง
+- **Container:** thClaws ที่รันใน container และเรียก AI Server ผ่านที่อยู่ เช่น 172.17.0.1 หรือชื่อ service จะไม่ใช้เอกสารจากคลังที่ปิดไว้ ให้รันบนเครื่องโดยตรง
+- **ตั้ง THCLAWS_LOCAL_MODELS เอง:** ถ้า thClaws ไม่ได้รับรายชื่อโมเดลในเครื่องจาก AI Server (เช่น เป็นรุ่นเก่า) ระบบจะเชื่อรายชื่อที่ตั้งเองใน THCLAWS_LOCAL_MODELS ถ้าใส่ชื่อที่ส่งต่อไปคลาวด์ ข้อความจากคลังที่ปิดไว้จะถูกส่งออกไปด้วย ให้ใส่เฉพาะโมเดลที่รันในเครื่องจริง
+- **ไม่มี API key:** สำหรับลูกค้าที่มีเอกสารปิด: ถ้ายังไม่เปิดใช้ API key ทุกคนบนเครื่องถือเป็นเจ้าของทุกคลังและเปิดให้ใช้ AI บนคลาวด์ได้ ให้เปิดใช้ key ก่อน
+- **สำเนา:** ไฟล์ที่คัดลอกออกไปโฟลเดอร์อื่น หรือได้จาก git clone ที่ไม่มีโฟลเดอร์ .thclaws จะไม่ถูกล็อก
+- **งานที่ไม่มีคนตอบ:** งานตั้งเวลา LINE และผู้ใช้ร่วมหลายคน จะตอบโดยไม่ใช้เอกสารที่ปิดไว้ จนกว่าโฟลเดอร์นั้นจะถูกล็อก ถ้าเครื่องมีแต่โมเดลในเครื่อง ใช้ได้ทันที
+
 ## [0.161.0] — 2026-12-24
 
 A security release: a GUI shell you did not write can no longer read your files and send them out without asking, and the archive and frontend libraries move to fixed versions.

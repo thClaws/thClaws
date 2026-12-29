@@ -237,7 +237,8 @@ pub fn parse_digest(raw: &str, src: &ResearchSource, today: &str) -> Digest {
         claims.push(Claim {
             published: published.clone(),
             id: format!("s{}c{}", src.index, n + 1),
-            text: text.to_string(),
+            // Digests are saved and reused by later runs, with any model.
+            text: crate::cloudgate::mark_part(&src.body, text.to_string()),
             quote: quote.to_string(),
             entities: c
                 .entities

@@ -382,6 +382,45 @@ fn mime_for_path(path: &std::path::Path) -> &'static str {
     }
 }
 
+/// The origin this request reached, for the shell's CSP: WebKit does not
+/// count a sandboxed (opaque-origin) page's own server as `'self'`, so its
+/// XHR to its own files was refused. Only ever widens the page to the host
+/// that served it.
+pub fn request_origin(headers: &axum::http::HeaderMap) -> Vec<String> {
+    // A child agent behind a workspace host sees `Host: 127.0.0.1:<port>`;
+    // the public name rides in X-Forwarded-Host.
+    let Some(host) = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(header::HOST))
+        .and_then(|v| v.to_str().ok())
+        .map(|h| h.split(',').next().unwrap_or(h).trim())
+    else {
+        return Vec::new();
+    };
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .filter(|p| *p == "https" || *p == "http")
+        .unwrap_or("http");
+    let origin = format!("{proto}://{host}");
+    if crate::gui_shell::manifest::is_outbound_source(&origin) {
+        vec![origin]
+    } else {
+        Vec::new()
+    }
+}
+
+/// `rel` without a leading `~t/<token>/`: the cloud's hosted-auth reopens a
+/// shell at `gui-shell/<id>/~t/<token>/` so the cookie-less requests of its
+/// sandboxed frame carry a credential. The gate checked the token; to the
+/// engine the segment is just part of the URL. `""` means the index.
+pub fn strip_asset_token(rel: &str) -> &str {
+    match rel.strip_prefix("~t/") {
+        Some(rest) => rest.split_once('/').map_or("", |(_, after)| after),
+        None => rel,
+    }
+}
+
 /// Serve a non-HTML asset from the shell folder. Uses the same
 /// `Sandbox::check_in` path-validation Mode A's protocol handler
 /// uses — single source of truth for shell-folder path safety.
@@ -400,6 +439,13 @@ pub fn serve_shell_asset(shell: &ShellRef, rel: &str) -> Response<Body> {
         .header(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
+        )
+        // The shell's frame has an opaque origin, so its XHR and module
+        // loads of its own files are cross-origin. Never credentialed: `*`
+        // rules that out, and the files are the shell's own.
+        .header(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("*"),
         );
     // A shell folder is agent-supplied content: any HTML/SVG in it gets the
     // same opaque origin as the shell index (see `SHELL_INDEX_CSP`), and the
@@ -459,6 +505,11 @@ pub fn inline_shell_assets(html: &[u8], shell: &ShellRef) -> Vec<u8> {
         (bytes.len() <= INLINE_ASSET_MAX).then_some(bytes)
     };
     let out = script.replace_all(text, |c: &regex::Captures| {
+        // A module resolves its own `import "./x.js"` against its URL; as a
+        // `data:` URL it has none. It loads from the shell folder instead.
+        if attr(&c[0], "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("module")) {
+            return c[0].to_string();
+        }
         let raw = unquote(&c[2]);
         match read(raw) {
             Some(bytes) => format!(
@@ -574,7 +625,7 @@ fn is_private_asset(workspace: &std::path::Path, resolved: &std::path::Path) -> 
     under(".thclaws/state/browser-profile") || under(".home")
 }
 
-pub fn serve_shell_index_inline(shell: &ShellRef) -> Response<Body> {
+pub fn serve_shell_index_inline(shell: &ShellRef, own: &[String]) -> Response<Body> {
     let (bytes, _mime) = match shell.read_asset("index.html") {
         Ok(pair) => pair,
         Err(e) => {
@@ -586,7 +637,7 @@ pub fn serve_shell_index_inline(shell: &ShellRef) -> Response<Body> {
     };
     let inlined = inline_shell_assets(&bytes, shell);
     let mut injected = inject_inline_bridge_with_id(&inlined, &shell.manifest().id);
-    if let Some(csp) = shell_network_csp(shell, &[]) {
+    if let Some(csp) = shell_network_csp(shell, own) {
         injected = inject_csp_meta(&injected, &csp);
     }
     Response::builder()
@@ -840,7 +891,7 @@ mod tests {
             root: tmp.path().to_path_buf(),
             source: crate::gui_shell::registry::ShellSource::Project,
         };
-        let resp = serve_shell_index_inline(&shell);
+        let resp = serve_shell_index_inline(&shell, &[]);
         let policy = resp
             .headers()
             .get(header::REFERRER_POLICY)
@@ -878,7 +929,7 @@ mod tests {
             ("icon.svg", "<svg/>"),
             ("main.js", "1"),
         ]);
-        let index = serve_shell_index_inline(&shell);
+        let index = serve_shell_index_inline(&shell, &[]);
         let v = index
             .headers()
             .get(header::CONTENT_SECURITY_POLICY)
@@ -899,6 +950,14 @@ mod tests {
             .headers()
             .get(header::CONTENT_SECURITY_POLICY)
             .is_none());
+    }
+
+    #[test]
+    fn inline_shell_assets_leaves_module_scripts_loading_from_the_folder() {
+        let (_tmp, shell) = disk_shell(&[("main.js", "import * as T from \"./vendor/t.js\";")]);
+        let html = br#"<script type="module" src="./main.js"></script>"#;
+        let out = String::from_utf8(inline_shell_assets(html, &shell)).unwrap();
+        assert_eq!(out, r#"<script type="module" src="./main.js"></script>"#);
     }
 
     #[test]
@@ -1129,5 +1188,43 @@ mod tests {
             out_s.contains("customElements.define(\"thc-header\""),
             "thc-header runtime missing"
         );
+    }
+
+    #[test]
+    fn asset_token_segment_is_dropped() {
+        assert_eq!(
+            strip_asset_token("~t/abc.1.ff/models/hero.glb"),
+            "models/hero.glb"
+        );
+        assert_eq!(strip_asset_token("~t/abc.1.ff/"), "");
+        assert_eq!(strip_asset_token("~t/abc.1.ff"), "");
+        assert_eq!(strip_asset_token("main.js"), "main.js");
+        assert_eq!(strip_asset_token("x/~t/abc/y.js"), "x/~t/abc/y.js");
+    }
+
+    #[test]
+    fn request_origin_names_the_serving_host_only() {
+        let mut h = axum::http::HeaderMap::new();
+        assert!(request_origin(&h).is_empty());
+        h.insert(header::HOST, HeaderValue::from_static("demo.thclaws.ai"));
+        h.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        assert_eq!(
+            request_origin(&h),
+            vec!["https://demo.thclaws.ai".to_string()]
+        );
+        h.insert(header::HOST, HeaderValue::from_static("127.0.0.1:39583"));
+        h.insert(
+            "x-forwarded-host",
+            HeaderValue::from_static("demo.thclaws.ai"),
+        );
+        assert_eq!(
+            request_origin(&h),
+            vec!["https://demo.thclaws.ai".to_string()]
+        );
+        h.insert(
+            "x-forwarded-host",
+            HeaderValue::from_static("x.example; script-src *"),
+        );
+        assert!(request_origin(&h).is_empty());
     }
 }

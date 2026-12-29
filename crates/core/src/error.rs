@@ -13,6 +13,10 @@ pub enum Error {
     #[error("config error: {0}")]
     Config(String),
 
+    /// A gate said no; the text is for the person as is.
+    #[error("{0}")]
+    Refused(String),
+
     #[error("provider error: {0}")]
     Provider(String),
 

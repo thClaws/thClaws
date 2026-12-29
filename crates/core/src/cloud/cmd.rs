@@ -457,6 +457,9 @@ async fn publish_inner(
     if crate::agent_activity::busy_count() > 0 {
         return Err("a turn is active — wait for it to finish before publishing".into());
     }
+    if let Some(why) = crate::closed_folder::upload_check(&path).await {
+        return Err(why);
+    }
 
     // Load this folder's project settings so we can read agent identity
     // + write the UUID back after the server assigns one. We deliberately
@@ -1759,6 +1762,11 @@ async fn sync_inner(
     if crate::agent_activity::busy_count() > 0 {
         return Err("a local turn is active — wait for it to finish before syncing".into());
     }
+    if is_push {
+        if let Some(why) = crate::closed_folder::upload_check(cwd).await {
+            return Err(why);
+        }
+    }
     let url = resolve_cloud_url(cloud_url, cloud_cfg);
     let token = crate::cloud::token();
     if token.is_none() {
@@ -2360,6 +2368,16 @@ pub async fn publish_app_result(
         .map_err(|e| format!("cannot read {}: {e}", p.display()))?;
     let body =
         std::fs::read(&resolved).map_err(|e| format!("cannot read {}: {e}", resolved.display()))?;
+    if let Some(l) = crate::closed_folder::lock_holding(&resolved) {
+        if !crate::closed_folder::reopened(&l).await {
+            return Err(crate::closed_folder::upload_refusal(
+                &crate::closed_folder::shown_names(&l).await,
+            ));
+        }
+    }
+    if String::from_utf8_lossy(&body).contains(crate::cloudgate::MARK) {
+        return Err(crate::closed_folder::upload_refusal("ที่ปิดไว้"));
+    }
     // Advisory, not enforced: the server accepts any UTF-8 text. Saying
     // so early beats a confusing render later.
     if !path.to_ascii_lowercase().ends_with(".html") && !path.to_ascii_lowercase().ends_with(".htm")

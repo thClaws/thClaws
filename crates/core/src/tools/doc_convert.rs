@@ -64,6 +64,11 @@ impl Tool for DocConvertTool {
         true
     }
 
+    /// Every conversion uploads the whole file to the document service.
+    fn off_box(&self, _input: &Value) -> crate::cloudgate::OffBox {
+        crate::cloudgate::OffBox::Always
+    }
+
     fn approval_summary(&self, input: &Value) -> Option<String> {
         let path = input.get("path").and_then(|v| v.as_str()).unwrap_or("?");
         let to = input.get("to").and_then(|v| v.as_str()).unwrap_or("?");

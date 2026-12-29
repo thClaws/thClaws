@@ -320,7 +320,10 @@ impl Tool for ReadTool {
             .map(|l| start.saturating_add(l))
             .unwrap_or(lines.len())
             .min(lines.len());
-        Ok(lines[start..end].join("\n"))
+        Ok(crate::cloudgate::mark_part(
+            &contents,
+            lines[start..end].join("\n"),
+        ))
     }
 
     /// Override the multimodal entry point so an image file returns an

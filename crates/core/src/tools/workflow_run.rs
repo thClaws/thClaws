@@ -234,8 +234,19 @@ impl Tool for WorkflowRunTool {
                 .map_err(|e| Error::Tool(format!("read {path:?}: {e}")))?
         } else {
             // Author the script via the same path `/workflow run` takes.
-            let prompt = req_str(&input, "prompt")?;
-            crate::workflow::author(&*self.provider, &self.model, prompt, None)
+            let mut prompt = req_str(&input, "prompt")?.to_string();
+            // From a marked chat: the author call is a model call like any other.
+            if let Some(c) = input
+                .get(crate::cloudgate::TODO_CLOSED_KEY)
+                .and_then(Value::as_array)
+            {
+                let c: Vec<String> = c
+                    .iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect();
+                prompt = crate::cloudgate::fence(&c, &prompt);
+            }
+            crate::workflow::author(&*self.provider, &self.model, &prompt, None)
                 .await
                 .map_err(|e| Error::Tool(format!("workflow author failed: {e}")))?
         };
@@ -288,6 +299,7 @@ impl Tool for WorkflowRunTool {
             script_for_thread.len()
         );
         let run_started = std::time::Instant::now();
+        let handbacks = crate::cloudgate::handbacks();
         let outcome: std::result::Result<
             (
                 std::result::Result<String, String>,
@@ -296,6 +308,7 @@ impl Tool for WorkflowRunTool {
             tokio::task::JoinError,
         > = crate::workdir::spawn_blocking_scoped(move || {
             crate::workflow::set_task_tool(task_tool);
+            crate::cloudgate::note_closed_run(&input);
             crate::workflow::set_usage_sink(true);
             #[cfg(feature = "gui")]
             crate::workflow::set_events_tx(events_tx_for_thread);
@@ -326,9 +339,10 @@ impl Tool for WorkflowRunTool {
         };
 
         let body = match result {
-            Ok(text) => text,
+            Ok(text) => crate::cloudgate::fence_since(handbacks, text),
             Err(e) => {
                 eprintln!("[workflow] run FAILED after {elapsed:.1?}: {e}");
+                let e = crate::cloudgate::fence_since(handbacks, e);
                 return Err(Error::Tool(format!("workflow script failed: {e}")));
             }
         };

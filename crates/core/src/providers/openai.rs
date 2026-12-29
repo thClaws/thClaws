@@ -1506,6 +1506,34 @@ mod thinking_off_tests {
             "no unknown fields for models without a switch"
         );
     }
+
+    #[test]
+    fn dashscope_glm_gets_no_off_switch() {
+        let mut b = json!({});
+        apply_thinking(
+            &mut b,
+            "glm-5.4",
+            "https://gw.example/dashscope/v1",
+            Some(0),
+        );
+        assert!(b.as_object().unwrap().is_empty());
+        let mut b = json!({});
+        apply_thinking(
+            &mut b,
+            "glm-5.4",
+            "https://gw.example/dashscope/v1",
+            Some(8000),
+        );
+        assert_eq!(b["thinking"]["type"], "enabled");
+        let mut b = json!({});
+        apply_thinking(
+            &mut b,
+            "glm-4.6",
+            "https://open.bigmodel.cn/api/paas/v4",
+            Some(0),
+        );
+        assert_eq!(b["thinking"]["type"], "disabled");
+    }
 }
 
 /// Map [`super::ThinkingLevel`] (carried as a budget) onto whatever this
@@ -1519,6 +1547,11 @@ pub(crate) fn apply_thinking(body: &mut Value, model: &str, base_url: &str, budg
     use super::ThinkingLevel as L;
     let m = model.to_ascii_lowercase();
     let host = base_url.to_ascii_lowercase();
+    if m.contains("glm") && host.contains("dashscope") && level == L::Off {
+        // DashScope's GLM-5.x thinks always: "the value of the
+        // enable_thinking parameter is restricted to True" on any off.
+        return;
+    }
     if m.contains("deepseek") || host.contains("deepseek.com") || m.contains("glm") {
         let ty = if level == L::Off {
             "disabled"

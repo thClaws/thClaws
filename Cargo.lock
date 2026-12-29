@@ -6160,7 +6160,7 @@ dependencies = [
 
 [[package]]
 name = "thclaws-core"
-version = "0.161.0"
+version = "0.162.0"
 dependencies = [
  "arboard",
  "async-stream",

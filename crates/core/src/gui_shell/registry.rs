@@ -265,7 +265,7 @@ impl ShellRegistry {
     }
 
     /// Rescan the on-disk dirs. Built-ins never change. Called by the
-    /// frontend's "Refresh shells" button (Tier 2 has no live FS watcher
+    /// frontend picker's "Refresh" button (Tier 2 has no live FS watcher
     /// — Tier 3 adds one).
     pub fn rescan(&mut self) {
         self.user = scan_dir(&user_shell_dir());

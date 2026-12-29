@@ -6,8 +6,8 @@
 //!    older messages into a compact text block before dropping. Preserves
 //!    more context quality at the cost of an extra API call.
 //!
-//! The agent loop calls `compact_with_summary()` when a provider is
-//! available, falling back to `compact()` on error.
+//! The agent loop and `/compact` use `compact()`; `/fork` uses
+//! `compact_with_summary()` to seed a new session with a summary.
 
 use crate::tokens::estimate_tokens;
 use crate::types::{ContentBlock, Message, Role, ToolResultContent};
@@ -83,6 +83,12 @@ pub fn estimate_messages_tokens(messages: &[Message]) -> usize {
 /// a 400 "context length exceeded" error. The model sees the truncation
 /// notice in the message body and can ask the user / re-fetch.
 pub fn compact(messages: &[Message], budget_tokens: usize) -> Vec<Message> {
+    let mut out = compact_unmarked(messages, budget_tokens);
+    crate::cloudgate::keep_mark(messages, &mut out);
+    out
+}
+
+fn compact_unmarked(messages: &[Message], budget_tokens: usize) -> Vec<Message> {
     if messages.is_empty() {
         return Vec::new();
     }
@@ -239,6 +245,20 @@ pub async fn compact_with_summary(
     provider: &dyn crate::providers::Provider,
     model: &str,
 ) -> Vec<Message> {
+    if crate::cloudgate::messages_marked(messages) && !crate::cloudgate::is_local(model) {
+        return compact(messages, budget_tokens);
+    }
+    let mut out = summarize(messages, budget_tokens, provider, model).await;
+    crate::cloudgate::keep_mark(messages, &mut out);
+    out
+}
+
+async fn summarize(
+    messages: &[Message],
+    budget_tokens: usize,
+    provider: &dyn crate::providers::Provider,
+    model: &str,
+) -> Vec<Message> {
     if messages.is_empty() {
         return Vec::new();
     }
@@ -390,6 +410,13 @@ fn render_for_summary(messages: &[Message]) -> String {
 /// `ToolResult` blocks — useful for the worker's `[compacted: …]`
 /// debug notice.
 pub fn compact_for_step_boundary(messages: &mut Vec<Message>) -> usize {
+    let before = crate::cloudgate::Snapshot::of(messages);
+    let n = compact_for_step_boundary_unmarked(messages);
+    before.restore(messages);
+    n
+}
+
+fn compact_for_step_boundary_unmarked(messages: &mut Vec<Message>) -> usize {
     // Find the most recent boundary marker: a User-role message whose
     // first text block starts with one of the driver's per-step
     // prompt prefixes. Anything BEFORE this index is "completed
@@ -494,6 +521,13 @@ pub fn compact_for_step_boundary(messages: &mut Vec<Message>) -> usize {
 /// Returns the number of messages dropped — useful for the `[cleared:
 /// dropped N messages]` sidebar/CLI notice.
 pub fn clear_for_step_boundary(messages: &mut Vec<Message>) -> usize {
+    let before = crate::cloudgate::Snapshot::of(messages);
+    let n = clear_for_step_boundary_unmarked(messages);
+    before.restore(messages);
+    n
+}
+
+fn clear_for_step_boundary_unmarked(messages: &mut Vec<Message>) -> usize {
     if messages.is_empty() {
         return 0;
     }

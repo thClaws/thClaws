@@ -112,6 +112,11 @@ where
         return 1;
     }
 
+    if let Some(why) = crate::closed_folder::upload_check(&cwd).await {
+        sink(&format!("[deploy] {why}"), DeployLog::Error);
+        return 1;
+    }
+
     let mut candidates = match collect_files(&thclaws_root, args.include_memory) {
         Ok(c) => c,
         Err(e) => {

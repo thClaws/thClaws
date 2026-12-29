@@ -1,7 +1,7 @@
 //! GUI Shell authoring tools.
 //!
 //! Replace free-form `Write` into `.thclaws/gui-shell/<id>/` with
-//! validated, path-jailed tools. All four are **gated** behind the
+//! validated, path-jailed tools. All five are **gated** behind the
 //! `gui-shell` gate (`Tool::requires_gate`) — they stay hidden from the
 //! model until the `gui-shell` skill opens the gate, so the authoring
 //! surface costs zero tokens until a user actually asks to build a shell.
@@ -21,6 +21,7 @@ use std::path::PathBuf;
 pub fn register(reg: &mut super::ToolRegistry) {
     reg.register(std::sync::Arc::new(GuiShellCreateTool));
     reg.register(std::sync::Arc::new(GuiShellWriteFileTool));
+    reg.register(std::sync::Arc::new(GuiShellCopyFileTool));
     reg.register(std::sync::Arc::new(GuiShellListTool));
     reg.register(std::sync::Arc::new(GuiShellRemoveTool));
 }
@@ -89,8 +90,11 @@ impl Tool for GuiShellCreateTool {
          with a VALIDATED manifest. Use this instead of writing manifest.json \
          + index.html by hand — it checks the id, permissions, and required \
          fields, then writes the folder atomically. After it returns, the user \
-         opens the shell via '+ New Tab' → 'GUI Shell' → 'Refresh shells'. \
-         Iterate on the HTML/CSS/JS afterwards with GuiShellWriteFile."
+         opens it from the UI tab: click Refresh in the picker, then the \
+         shell's tile. Iterate on the HTML/CSS/JS afterwards with \
+         GuiShellWriteFile; the user clicks the ⟳ button in the shell's \
+         top-right corner to load the changes. Text files only: copy images, \
+         audio and 3D models into the shell folder with Bash."
     }
 
     fn input_schema(&self) -> Value {
@@ -98,7 +102,7 @@ impl Tool for GuiShellCreateTool {
             "type": "object",
             "properties": {
                 "id": { "type": "string", "description": "Lowercase kebab-case id, used as the folder name and bridge identity (e.g. 'image-gallery')." },
-                "scope": { "type": "string", "enum": ["project", "user"], "description": "'project' → ./.thclaws/gui-shell/ (this repo only); 'user' → ~/.config/thclaws/gui-shell/ (all projects). Default 'project'." },
+                "scope": { "type": "string", "enum": ["project", "user"], "description": "'project' → this agent's .thclaws/gui-shell/ (absolute path is printed in the result; not necessarily under Bash's working directory); 'user' → ~/.config/thclaws/gui-shell/ (all projects). Default 'project'." },
                 "name": { "type": "string", "description": "Display name shown in the new-tab tile." },
                 "description": { "type": "string", "description": "One-line summary." },
                 "entry_html": { "type": "string", "description": "Full contents of the entry HTML file (index.html)." },
@@ -183,7 +187,7 @@ impl Tool for GuiShellCreateTool {
         }
 
         Ok(format!(
-            "Created GUI Shell '{id}' at {}\nFiles: {}\nOpen it: '+ New Tab' → 'GUI Shell' → 'Refresh shells' → click the '{}' tile. Iterate with GuiShellWriteFile.",
+            "Created GUI Shell '{id}' at {}\nFiles: {}\nOpen it: UI tab → Refresh → click the '{}' tile. Iterate with GuiShellWriteFile; after each change the user clicks ⟳ (top-right of the shell) to reload it.",
             root.display(),
             written.join(", "),
             manifest.name,
@@ -255,7 +259,116 @@ impl Tool for GuiShellWriteFileTool {
                 .map_err(|e| Error::Tool(format!("cannot create {}: {e}", parent.display())))?;
         }
         std::fs::write(&dst, content).map_err(|e| Error::Tool(format!("write {relpath}: {e}")))?;
-        Ok(format!("Wrote {} ({} bytes)", dst.display(), content.len()))
+        Ok(format!(
+            "Wrote {} ({} bytes). The user clicks ⟳ (top-right of the open shell) to load it.",
+            dst.display(),
+            content.len()
+        ))
+    }
+}
+
+// ── CopyFile ────────────────────────────────────────────────────────
+
+/// Copying is capped so a stray path can't fill the disk with a shell asset.
+const MAX_COPY_BYTES: u64 = 20 * 1024 * 1024;
+
+/// A `source` must pass the Read tool's sandbox check, be a regular file
+/// under the cap, and not be a protected entry (`.env`, `.thclaws/`, …): a
+/// shell's files are served to its page, so this must not republish secrets
+/// or another shell's state.
+fn checked_source(raw: &str) -> Result<PathBuf> {
+    let src = crate::sandbox::Sandbox::check(raw)?;
+    let src = src.canonicalize().unwrap_or(src);
+    let root = crate::sandbox::Sandbox::try_root()?.unwrap_or_else(crate::workdir::current_workdir);
+    let root = root.canonicalize().unwrap_or(root);
+    if crate::sandbox::protected_match(&root, &src).is_some() {
+        return Err(Error::Tool(format!(
+            "refusing to copy {}: it is a protected file",
+            src.display()
+        )));
+    }
+    let meta = std::fs::metadata(&src).map_err(|e| Error::Tool(format!("source {raw}: {e}")))?;
+    if !meta.is_file() {
+        return Err(Error::Tool(format!("source {raw} is not a file")));
+    }
+    if meta.len() > MAX_COPY_BYTES {
+        return Err(Error::Tool(format!(
+            "source {raw} is {} bytes, over the {MAX_COPY_BYTES}-byte cap",
+            meta.len()
+        )));
+    }
+    Ok(src)
+}
+
+pub struct GuiShellCopyFileTool;
+
+#[async_trait]
+impl Tool for GuiShellCopyFileTool {
+    fn name(&self) -> &'static str {
+        "GuiShellCopyFile"
+    }
+
+    fn description(&self) -> &'static str {
+        "Copy one file that is already in the workspace into an existing GUI \
+         Shell's folder, byte for byte. Use for libraries such as three.js, \
+         3D models, images and sounds: download them into the workspace \
+         first (e.g. `npm pack three`, `curl -o`), then copy. Bash and Write \
+         cannot write into the shell folder; this tool can. Refuses \
+         manifest.json, protected files (.env, .thclaws/) and files over 20 MB."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": "The shell id." },
+                "scope": { "type": "string", "enum": ["project", "user"], "description": "Default 'project'." },
+                "source": { "type": "string", "description": "File in the workspace to copy (e.g. 'package/build/three.module.js')." },
+                "dest": { "type": "string", "description": "Path relative to the shell folder (e.g. 'vendor/three.module.js')." }
+            },
+            "required": ["id", "source", "dest"]
+        })
+    }
+
+    fn requires_gate(&self) -> Option<&'static str> {
+        Some(GATE)
+    }
+
+    fn requires_approval(&self, _input: &Value) -> bool {
+        true
+    }
+
+    async fn call(&self, input: Value) -> Result<String> {
+        let id = super::req_str(&input, "id")?;
+        let scope = opt_str(&input, "scope");
+        let source = super::req_str(&input, "source")?;
+        let dest = super::req_str(&input, "dest")?;
+
+        if dest == "manifest.json" {
+            return Err(Error::Tool(
+                "refusing to write manifest.json directly — use GuiShellCreate so the manifest is validated".into(),
+            ));
+        }
+        let root = shell_root(scope, id)?;
+        if !root.exists() {
+            return Err(Error::Tool(format!(
+                "shell '{id}' not found at {}. Create it with GuiShellCreate first.",
+                root.display()
+            )));
+        }
+        let dst = jail_join(&root, dest)?;
+        let src = checked_source(source)?;
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| Error::Tool(format!("cannot create {}: {e}", parent.display())))?;
+        }
+        let n = std::fs::copy(&src, &dst)
+            .map_err(|e| Error::Tool(format!("copy {} → {dest}: {e}", src.display())))?;
+        Ok(format!(
+            "Copied {} to {} ({n} bytes). The user clicks ⟳ (top-right of the open shell) to load it.",
+            src.display(),
+            dst.display()
+        ))
     }
 }
 
@@ -421,6 +534,38 @@ mod tests {
             }))
             .await;
         assert!(bad.is_err());
+
+        // CopyFile brings a workspace file in; manifest.json and protected
+        // sources are refused.
+        std::fs::create_dir_all(tmp.join("lib")).unwrap();
+        std::fs::write(tmp.join("lib/three.module.js"), "export const X=1;").unwrap();
+        std::fs::write(tmp.join(".env"), "SECRET=1").unwrap();
+        let copy = GuiShellCopyFileTool;
+        let ok = copy
+            .call(json!({"id": "demo-shell", "source": "lib/three.module.js",
+                         "dest": "vendor/three.module.js"}))
+            .await;
+        assert!(ok.is_ok(), "{ok:?}");
+        assert_eq!(
+            std::fs::read_to_string(
+                tmp.join(".thclaws/gui-shell/demo-shell/vendor/three.module.js")
+            )
+            .unwrap(),
+            "export const X=1;"
+        );
+        let manifest = copy
+            .call(json!({"id": "demo-shell", "source": "lib/three.module.js", "dest": "manifest.json"}))
+            .await;
+        assert!(manifest.is_err());
+        let secret = copy
+            .call(json!({"id": "demo-shell", "source": ".env", "dest": "e.txt"}))
+            .await;
+        assert!(secret.is_err());
+        assert!(!tmp.join(".thclaws/gui-shell/demo-shell/e.txt").exists());
+        let escape = copy
+            .call(json!({"id": "demo-shell", "source": "lib/three.module.js", "dest": "../x.js"}))
+            .await;
+        assert!(escape.is_err());
 
         std::env::set_current_dir(&prev).unwrap();
         let _ = std::fs::remove_dir_all(&tmp);

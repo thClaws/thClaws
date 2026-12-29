@@ -969,6 +969,8 @@ fn multiuser_refusal(ty: &str) -> Option<&'static str> {
         | "gui_shell_set_default"
         | "workspace_trust"
         | "workspace_trust_apply"
+        | "closed_folder_release"
+        | "closed_folder_open"
         | "room_api"
         | "room_upload"
         | "room_download"
@@ -998,9 +1000,13 @@ pub(crate) fn browser_only_refusal(ty: &str) -> Option<&'static str> {
             Some(NON_BROWSER_SHELL_REFUSAL)
         }
         "workspace_trust" => Some(NON_BROWSER_TRUST_REFUSAL),
+        "closed_folder_release" | "closed_folder_open" => Some(NON_BROWSER_RELEASE_REFUSAL),
         _ => None,
     }
 }
+
+const NON_BROWSER_RELEASE_REFUSAL: &str =
+    "A folder is released only from a browser tab or the desktop window.";
 
 const NON_BROWSER_TRUST_REFUSAL: &str =
     "A folder is trusted only from a browser tab or the desktop window.";
@@ -1029,6 +1035,26 @@ const TRUST_RESTART_KEYS: &[&str] = &[
     "bash.sandbox_write_paths",
     "guiShell.tabDefault",
 ];
+
+/// `{"type":"closed_folder_status",…}` for Settings.
+async fn closed_folder_frame() -> Value {
+    let l = crate::closed_folder::locked();
+    let names = match &l {
+        Some(l) => crate::closed_folder::shown_names(l).await,
+        None => String::new(),
+    };
+    serde_json::json!({
+        "type": "closed_folder_status",
+        "path": crate::closed_folder::root().to_string_lossy(),
+        "locked": l.is_some(),
+        "names": names,
+        "release_allowed": crate::closed_folder::release_allowed(),
+        "owned": match &l {
+            Some(l) => crate::closed_folder::owned(l).await,
+            None => Vec::new(),
+        },
+    })
+}
 
 /// `{"type":"workspace_trust_status",…}`: what trusting `dir` would enable.
 pub(crate) fn trust_status_frame(dir: &std::path::Path) -> Value {
@@ -1270,6 +1296,66 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
             (ctx.dispatch)(trust_status_frame(&dir).to_string());
         }
 
+        // The folder rule: is this folder locked to local models, and may a
+        // person here release it.
+        "closed_folder_status" => {
+            let dispatch = ctx.dispatch.clone();
+            tokio::spawn(async move {
+                dispatch(closed_folder_frame().await.to_string());
+            });
+        }
+        "closed_folder_open" if !ctx.is_serve_mode => {
+            (ctx.dispatch)(
+                serde_json::json!({
+                    "type": "closed_folder_open_result", "ok": false,
+                    "error": "The desktop window opens a collection through its own dialog.",
+                })
+                .to_string(),
+            );
+        }
+        "closed_folder_open" => {
+            let name = msg
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let dispatch = ctx.dispatch.clone();
+            tokio::spawn(async move {
+                let frame = match crate::closed_folder::open_collection(&name).await {
+                    Ok(()) => {
+                        serde_json::json!({"type": "closed_folder_open_result", "ok": true, "name": name})
+                    }
+                    Err(e) => {
+                        serde_json::json!({"type": "closed_folder_open_result", "ok": false, "error": e})
+                    }
+                };
+                dispatch(frame.to_string());
+                dispatch(closed_folder_frame().await.to_string());
+            });
+        }
+        "closed_folder_release" if !ctx.is_serve_mode => {
+            (ctx.dispatch)(
+                serde_json::json!({
+                    "type": "closed_folder_release_result", "ok": false,
+                    "error": "The desktop window releases a folder through its own dialog.",
+                })
+                .to_string(),
+            );
+        }
+        "closed_folder_release" => {
+            let frame = match crate::closed_folder::release() {
+                Ok(()) => serde_json::json!({"type": "closed_folder_release_result", "ok": true}),
+                Err(e) => {
+                    serde_json::json!({"type": "closed_folder_release_result", "ok": false, "error": e})
+                }
+            };
+            (ctx.dispatch)(frame.to_string());
+            let dispatch = ctx.dispatch.clone();
+            tokio::spawn(async move {
+                dispatch(closed_folder_frame().await.to_string());
+            });
+        }
+
         // The desktop window trusts only behind a native dialog (gui.rs),
         // which script in the webview can't press; it never reaches here.
         "workspace_trust" if !ctx.is_serve_mode => {
@@ -1390,6 +1476,7 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
                 return true;
             }
             if !prompt.is_empty() {
+                let prompt = crate::cloudgate::from_shell(prompt);
                 // `isolated: true` (from `streamTurn(prompt, {isolated:true})`)
                 // runs the turn on a throwaway child agent with empty history
                 // that's discarded afterwards — so a GUI-shell agent firing
@@ -1457,9 +1544,9 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
                 match ipc_memory_store(ctx) {
                     Some(store) => {
                         let path = store.root.join("MEMORY.md");
-                        match std::fs::create_dir_all(&store.root)
-                            .and_then(|_| std::fs::write(&path, &text))
-                        {
+                        match std::fs::create_dir_all(&store.root).and_then(|_| {
+                            std::fs::write(&path, crate::cloudgate::from_shell(text.clone()))
+                        }) {
                             Ok(_) => serde_json::json!({ "result": { "ok": true } }),
                             Err(e) => serde_json::json!({ "error": e.to_string() }),
                         }
@@ -2380,45 +2467,50 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
             let dispatch = ctx.dispatch.clone();
             tokio::spawn(async move {
                 let cfg = crate::config::AppConfig::load().unwrap_or_default();
-                let reply = match crate::repl::build_provider(&cfg) {
-                    Ok(provider) => {
-                        let req = crate::providers::StreamRequest {
-                            model: cfg.model.clone(),
-                            system,
-                            messages: vec![crate::types::Message::user(prompt)],
-                            tools: vec![],
-                            max_tokens,
-                            thinking_budget: None,
-                            stream_chunk_timeout_override: None,
-                        };
-                        match provider.stream(req).await {
-                            Ok(stream) => {
-                                match crate::providers::collect_turn(crate::providers::assemble(
-                                    stream,
-                                ))
-                                .await
-                                {
-                                    Ok(turn) if !turn.text.trim().is_empty() => {
-                                        if let Some(u) = &turn.usage {
-                                            crate::usage::note_side_usage(&cfg.model, u);
+                let closed = crate::cloudgate::shell_refusal()
+                    .filter(|_| !crate::cloudgate::is_local(&cfg.model));
+                let reply = match closed {
+                    Some(no) => serde_json::json!({ "error": no }),
+                    None => match crate::repl::build_provider(&cfg) {
+                        Ok(provider) => {
+                            let req = crate::providers::StreamRequest {
+                                model: cfg.model.clone(),
+                                system,
+                                messages: vec![crate::types::Message::user(prompt)],
+                                tools: vec![],
+                                max_tokens,
+                                thinking_budget: None,
+                                stream_chunk_timeout_override: None,
+                            };
+                            match provider.stream(req).await {
+                                Ok(stream) => {
+                                    match crate::providers::collect_turn(
+                                        crate::providers::assemble(stream),
+                                    )
+                                    .await
+                                    {
+                                        Ok(turn) if !turn.text.trim().is_empty() => {
+                                            if let Some(u) = &turn.usage {
+                                                crate::usage::note_side_usage(&cfg.model, u);
+                                            }
+                                            serde_json::json!({ "result": {
+                                                "text": turn.text.trim(),
+                                                "model": cfg.model,
+                                            }})
                                         }
-                                        serde_json::json!({ "result": {
-                                            "text": turn.text.trim(),
-                                            "model": cfg.model,
-                                        }})
+                                        Ok(_) => serde_json::json!({
+                                            "error": "the model returned nothing",
+                                        }),
+                                        Err(e) => serde_json::json!({ "error": e.to_string() }),
                                     }
-                                    Ok(_) => serde_json::json!({
-                                        "error": "the model returned nothing",
-                                    }),
-                                    Err(e) => serde_json::json!({ "error": e.to_string() }),
                                 }
+                                Err(e) => serde_json::json!({ "error": e.to_string() }),
                             }
-                            Err(e) => serde_json::json!({ "error": e.to_string() }),
                         }
-                    }
-                    Err(e) => serde_json::json!({
-                        "error": format!("no usable model right now: {e}"),
-                    }),
+                        Err(e) => serde_json::json!({
+                            "error": format!("no usable model right now: {e}"),
+                        }),
+                    },
                 };
                 dispatch(shell_reply(request_id, reply));
             });
@@ -2951,7 +3043,10 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
                 let msgs = store
                     .as_ref()
                     .and_then(|s| s.load(&load_id).ok())
-                    .map(|sess| serialize_shell_history_with_usage(&sess))
+                    .map(|sess| {
+                        crate::cloudgate::note_shell_messages(&sess.messages);
+                        serialize_shell_history_with_usage(&sess)
+                    })
                     .unwrap_or_default();
                 // Prime the shared agent to continue this session so a
                 // subsequent gui_shell_run appends to it.
@@ -3163,6 +3258,11 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
                     // its inline widget could just say yes.
                     let prefer_inline = prefer_inline && gate.builtin;
                     rt.block_on(scope.run(async {
+                        if !matches!(tool.off_box(&args), crate::cloudgate::OffBox::No) {
+                            if let Some(no) = crate::cloudgate::shell_refusal() {
+                                return Err(no);
+                            }
+                        }
                         if let Some((_, blocked)) = crate::policy::actions::refusal(
                             &tool_name,
                             &args,
@@ -3242,7 +3342,10 @@ pub fn handle_ipc(msg: Value, ctx: &IpcContext) -> bool {
                                 return Err(format!("tool '{tool_name}' denied by user"));
                             }
                         }
-                        tool.call(args).await.map_err(|e| e.to_string())
+                        let out = tool.call(args).await.map_err(|e| e.to_string());
+                        let (Ok(text) | Err(text)) = &out;
+                        crate::cloudgate::note_shell_result(text);
+                        out
                     }))
                 })();
                 let reply = match outcome {

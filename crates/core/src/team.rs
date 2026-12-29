@@ -908,8 +908,18 @@ impl TaskQueue {
 
     /// Find and claim the first available pending task for an agent.
     pub fn claim_next(&self, agent_id: &str) -> Result<Option<TeamTask>> {
+        self.claim_next_except(agent_id, &std::collections::HashSet::new())
+    }
+
+    /// [`claim_next`](Self::claim_next), passing over `skip` (tasks this
+    /// agent already found it cannot do, so it doesn't re-claim them forever).
+    pub fn claim_next_except(
+        &self,
+        agent_id: &str,
+        skip: &std::collections::HashSet<String>,
+    ) -> Result<Option<TeamTask>> {
         let pending = self.list(Some(TaskStatus::Pending))?;
-        for task in pending {
+        for task in pending.into_iter().filter(|t| !skip.contains(&t.id)) {
             // Skip tasks the lead pre-assigned to a different agent; only
             // consider unowned tasks or ones reserved for this agent.
             if let Some(reserved) = task.owner.as_deref() {
@@ -1529,7 +1539,10 @@ impl Tool for TeamStatusTool {
                 let owner = t.owner.as_deref().unwrap_or("-");
                 parts.push(format!(
                     "  [{}] {:?} — {} (owner: {})",
-                    t.id, t.status, t.subject, owner
+                    t.id,
+                    t.status,
+                    listed_title(t),
+                    owner
                 ));
             }
         }
@@ -2409,6 +2422,15 @@ impl Tool for TeamTaskCreateTool {
 
 // ── TeamTaskList ────────────────────────────────────────────────────
 
+/// Lists print titles without the description, where the mark sits.
+fn listed_title(t: &TeamTask) -> &str {
+    if t.description.contains(crate::cloudgate::MARK) {
+        "(title hidden: text from a closed collection, claim the task to read it)"
+    } else {
+        &t.subject
+    }
+}
+
 pub struct TeamTaskListTool {
     mailbox: Arc<Mailbox>,
 }
@@ -2461,7 +2483,9 @@ impl Tool for TeamTaskListTool {
                     .unwrap_or_default();
                 format!(
                     "[{}] {:?}{review} — {} (owner: {owner}{parent})",
-                    t.id, t.status, t.subject
+                    t.id,
+                    t.status,
+                    listed_title(t)
                 )
             })
             .collect();

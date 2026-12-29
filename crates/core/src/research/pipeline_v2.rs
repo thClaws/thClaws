@@ -278,7 +278,11 @@ pub async fn run_with_tools(
         let title = local_source_title(&raw, &alias);
         let url = format!("kms://{kms_name}/sources/{alias}");
         let index = registry.index_for(&url, &title);
-        let windows = split_windows(&body, digest::DIGEST_BODY_CHARS);
+        // Each part is its own model call: every part of a closed document is closed.
+        let windows: Vec<String> = split_windows(&body, digest::DIGEST_BODY_CHARS)
+            .into_iter()
+            .map(|w| crate::cloudgate::mark_part(&body, w))
+            .collect();
         let n_win = windows.len();
         alive(&format!("digesting {alias} ({n_win} part(s))"))?;
         // Each window is its own digest call; the fragment carries the
@@ -534,7 +538,7 @@ pub async fn run_with_tools(
     }
     let topic_title = kms_writer::title_from_query(&query);
     let plan::PlanOutcome {
-        notes: plan_notes,
+        notes: mut plan_notes,
         warnings: mut plan_warnings,
         raw: plan_raw,
     } = plan::plan_notes(
@@ -556,7 +560,40 @@ pub async fn run_with_tools(
     {
         let dir = kref.root.join(".research");
         let _ = std::fs::create_dir_all(&dir);
-        let _ = crate::kms::write_file(dir.join("last-plan.json"), &plan_raw);
+        let _ = crate::kms::write_file(
+            dir.join("last-plan.json"),
+            crate::cloudgate::for_file(&plan_raw).as_bytes(),
+        );
+    }
+    // A page's name is listed for every chat; from closed documents the
+    // planner's own names could restate them.
+    if sources
+        .iter()
+        .any(|s| s.body.contains(crate::cloudgate::MARK))
+    {
+        let mut n = 0;
+        for i in 0..plan_notes.len() {
+            let old = plan_notes[i].slug.clone();
+            if plan_notes[i].kind == NoteKind::Moc
+                || plan_notes[i].action == Action::Update
+                || crate::cloudgate::is_neutral_name(&old)
+            {
+                continue;
+            }
+            let new = loop {
+                n += 1;
+                let s = format!("note-{n}");
+                if !known.iter().any(|k| k.slug == s) && !plan_notes.iter().any(|p| p.slug == s) {
+                    break s;
+                }
+            };
+            for p in plan_notes.iter_mut() {
+                for r in p.related.iter_mut().filter(|r| **r == old) {
+                    *r = new.clone();
+                }
+            }
+            plan_notes[i].slug = new;
+        }
     }
     eprintln!(
         "[research] planned {} notes from {} claims in {:.1}s (model {})",

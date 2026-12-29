@@ -228,7 +228,7 @@ The plan and todos reminders combine if both are active (plan dominates layout).
 
 Pre-M6.17: the loop returned the single oversize message intact, leading to a 400 "context length exceeded" from the provider. Now: provider always sees a request that fits.
 
-`compact_with_summary` (`compaction.rs:111`) is the LLM-summarized variant invoked by `/compact`. Strategy: keep the last 4 messages verbatim, ask the provider to summarize the older ones, prepend the summary as a synthetic user message. Falls back to drop-oldest on summary failure.
+`compact_with_summary` (`compaction.rs:111`) is the LLM-summarized variant used by `/fork` (`/compact` and the agent loop use plain drop-oldest `compact`). Strategy: keep the last 4 messages verbatim, ask the provider to summarize the older ones, prepend the summary as a synthetic user message. Falls back to drop-oldest on summary failure.
 
 `compact_for_step_boundary` and `clear_for_step_boundary` (`compaction.rs:260, 364`) are M6.2 / M6.4 plan-mode variants — invoked at step transitions in plan execution to either compact or fully clear the prior step's conversation noise.
 

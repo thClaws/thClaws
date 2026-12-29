@@ -29,9 +29,28 @@ const label = (i: Item) => {
   return i.detail ? `${base}: ${i.detail}` : base;
 };
 
-// Per app session, keyed by folder and state, so a later edit to a folder
-// the user waved off still asks again.
-const dismissed = new Set<string>();
+// Keyed by folder, state and what is withheld, so a later edit to a folder
+// the user waved off still asks again. Kept in localStorage so a browser
+// refresh doesn't bring the same banner back (#244).
+const DISMISSED = "thclaws.trustDismissed";
+const dismissed = new Set<string>(
+  (() => {
+    try {
+      const v = JSON.parse(localStorage.getItem(DISMISSED) ?? "[]");
+      return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  })(),
+);
+const dismiss = (key: string) => {
+  dismissed.add(key);
+  try {
+    localStorage.setItem(DISMISSED, JSON.stringify([...dismissed].slice(-50)));
+  } catch {
+    /* storage off: this tab only */
+  }
+};
 
 /**
  * Asks to trust the workspace when its project settings hold something
@@ -43,6 +62,7 @@ export function TrustBanner() {
   const [withheld, setWithheld] = useState<Withheld | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [, bump] = useState(0);
 
   useEffect(() => {
@@ -74,7 +94,9 @@ export function TrustBanner() {
     return unsub;
   }, []);
 
-  const key = `${path}\u0000${withheld?.changed ? "changed" : "untrusted"}`;
+  const key = `${path}\u0000${withheld?.changed ? "changed" : "untrusted"}\u0000${(withheld?.items ?? [])
+    .map((i) => `${i.key}=${i.detail ?? ""}`)
+    .join("|")}`;
 
   if (note && !withheld) {
     return (
@@ -129,32 +151,34 @@ export function TrustBanner() {
             style={{ background: accent, color: "white" }}
             onClick={() => {
               // The desktop asks again in a native dialog the page's script
-              // can't press. A browser has only this, which a same-origin
-              // script could still answer — best effort.
-              if (
-                !window.ipc &&
-                !window.confirm(
-                  `ไว้ใจโฟลเดอร์ ${path}?\n\nจะเปิดใช้: ${withheld.items.map(label).join(", ")}`,
-                )
-              ) {
+              // can't press. A browser asks a second time on the page itself:
+              // window.confirm is suppressed in some mobile and framed pages
+              // and then answers "no" without showing anything (#244).
+              if (!window.ipc && !confirming) {
+                setConfirming(true);
                 return;
               }
+              setConfirming(false);
               setBusy(true);
               setNote(null);
               send({ type: "workspace_trust" });
             }}
           >
-            ไว้ใจ
+            {confirming ? "ยืนยัน ไว้ใจโฟลเดอร์นี้" : "ไว้ใจ"}
           </button>
           <button
             type="button"
             className="rounded px-2 py-0.5 opacity-70 hover:opacity-100"
             onClick={() => {
-              dismissed.add(key);
+              if (confirming) {
+                setConfirming(false);
+                return;
+              }
+              dismiss(key);
               bump((n) => n + 1);
             }}
           >
-            ไม่ตอนนี้
+            {confirming ? "ยกเลิก" : "ไม่ตอนนี้"}
           </button>
         </span>
       </div>

@@ -237,7 +237,15 @@ impl Tool for TodoWriteTool {
 
     async fn call(&self, input: Value) -> Result<String> {
         let todos = Self::parse_todos(&input)?;
-        write_todos(Path::new("."), &todos)
+        let closed: Option<Vec<String>> = input
+            .get(crate::cloudgate::TODO_CLOSED_KEY)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|c| c.as_str().map(str::to_string))
+                    .collect()
+            });
+        write_todos_marked(Path::new("."), &todos, closed.as_deref())
     }
 }
 
@@ -249,11 +257,37 @@ fn todos_path(root: &Path) -> PathBuf {
 /// the sidebar all go through here so validation, the symlink guard and
 /// the sidebar broadcast can't drift apart.
 pub fn write_todos(root: &Path, todos: &[TodoItem]) -> Result<String> {
+    write_todos_marked(root, todos, None)
+}
+
+/// `closed`: written from a chat holding closed-collection text. A list that
+/// already carries the mark keeps it while it has items, whoever rewrites it.
+pub fn write_todos_marked(
+    root: &Path,
+    todos: &[TodoItem],
+    closed: Option<&[String]>,
+) -> Result<String> {
     // M6.30: validate ALL inputs before touching disk. First error
     // wins; nothing written.
     TodoWriteTool::validate_todos(todos)?;
 
+    let mut colls: Option<Vec<String>> = closed.map(<[String]>::to_vec);
+    if !todos.is_empty() {
+        if let Ok(old) = std::fs::read_to_string(todos_path(root)) {
+            if old.contains(crate::cloudgate::MARK) {
+                let c = colls.get_or_insert_with(Vec::new);
+                for x in crate::cloudgate::collections_in(&old) {
+                    if !c.contains(&x) {
+                        c.push(x);
+                    }
+                }
+            }
+        }
+    }
     let mut md = String::from("# Todos\n\n");
+    if let Some(c) = colls.as_deref().filter(|_| !todos.is_empty()) {
+        md = crate::cloudgate::fence(c, &md);
+    }
     if todos.is_empty() {
         md.push_str("_No todos._\n");
     } else {

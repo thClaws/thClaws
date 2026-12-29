@@ -481,6 +481,26 @@ pub fn record_memory_forget(term_sha256: &str, files: usize, kmss: usize, purged
     emit(a, &rec);
 }
 
+pub fn record_folder_lock(keys: &[String], unnamed: bool) {
+    folder_event(Event::FolderLock, keys, unnamed);
+}
+
+pub fn record_folder_release(keys: &[String], unnamed: bool) {
+    folder_event(Event::FolderRelease, keys, unnamed);
+}
+
+fn folder_event(ev: Event, keys: &[String], unnamed: bool) {
+    let Some(a) = audit() else { return };
+    let mut rec = base(a, ev);
+    rec.summary = Some(format!(
+        "{} {}{}",
+        crate::closed_folder::root().display(),
+        keys.join(","),
+        if unnamed { " +unnamed" } else { "" }
+    ));
+    emit(a, &rec);
+}
+
 pub fn decision_of(d: &crate::permissions::ApprovalDecision) -> Decision {
     match d {
         crate::permissions::ApprovalDecision::Allow => Decision::Allow,

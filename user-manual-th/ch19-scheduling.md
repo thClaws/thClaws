@@ -163,7 +163,8 @@ Schedule นี้จะยิงทุกวันเวลา 09:00 **แล�
 | Path | เนื้อหา |
 |---|---|
 | `~/.config/thclaws/schedules.json` | Schedule store แก้ด้วยมือได้ |
-| `~/.local/share/thclaws/logs/<id>/<ts>.log` | ไฟล์ log 1 ไฟล์ต่อการยิง 1 ครั้ง — รวม stdout + stderr ของ `thclaws --print` ที่ spawn ออกมา |
+| `<cwd>/.thclaws/schedule/<id>/<ts>.md` | ผลของการยิงแต่ละครั้ง (คำตอบของ agent) อยู่ในโฟลเดอร์ของ schedule |
+| `~/.local/share/thclaws/logs/<id>/<ts>.log` | log สำหรับตรวจปัญหา 1 ไฟล์ต่อการยิง 1 ครั้ง ของ `thclaws --print` ที่ spawn ออกมา |
 | `~/.local/state/thclaws/scheduler.pid` | PID file ของ daemon ใช้โดย `schedule status` และตัวกัน double-daemon |
 | `~/Library/LaunchAgents/sh.thclaws.scheduler.plist` (macOS) | ไฟล์ supervisor ของ launchd เขียนโดย `schedule install` |
 | `~/.config/systemd/user/thclaws-scheduler.service` (Linux) | Unit ของ systemd-user เขียนโดย `schedule install` |

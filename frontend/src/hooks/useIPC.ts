@@ -103,7 +103,7 @@ if (typeof window !== "undefined" && window.ipc) {
 type BotConn = {
   slug: string | null;
   ws: WebSocket | null;
-  /** Sends issued while CONNECTING, flushed on open. */
+  /** Sends issued while not open (connecting or reconnecting), flushed on open. */
   queue: IPCMessage[];
   backoffMs: number;
   /** Set when the shell retires this connection, so it stops reconnecting. */
@@ -232,15 +232,40 @@ function connect(conn: BotConn) {
 
 const RECONNECT_MAX_MS = 5000;
 
+// A phone closes the socket while the tab is in the background; a tap on
+// "approve" right after coming back used to be dropped while the socket
+// reconnected, and the turn waited forever (#245). Held until it reopens.
+const QUEUE_MAX = 100;
+
 function rawSend(conn: BotConn, msg: IPCMessage) {
   const ws = conn.ws;
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(msg));
-  } else if (ws && ws.readyState === WebSocket.CONNECTING) {
+  } else if (!conn.closed) {
+    if (conn.queue.length >= QUEUE_MAX) conn.queue.shift();
     conn.queue.push(msg);
   } else {
-    console.warn("[ipc] ws not open, dropped:", msg);
+    console.warn("[ipc] ws retired, dropped:", msg);
   }
+}
+
+// A socket that looks open after the phone slept can be dead without a
+// close event, and what is sent on it is lost. Coming back after a while,
+// reconnect: the server keeps the session, frontend_ready resyncs it.
+const STALE_AFTER_MS = 20_000;
+let hiddenAt = 0;
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      hiddenAt = Date.now();
+      return;
+    }
+    if (!hiddenAt || Date.now() - hiddenAt < STALE_AFTER_MS) return;
+    hiddenAt = 0;
+    conns.forEach((c) => {
+      if (!c.closed && c.ws && c.ws.readyState === WebSocket.OPEN) c.ws.close();
+    });
+  });
 }
 
 function openConn(slug: string | null): BotConn {

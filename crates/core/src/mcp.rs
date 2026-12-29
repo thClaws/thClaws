@@ -574,6 +574,9 @@ pub struct McpClient {
     /// `Some("")` is treated as no-op; the renderer trims + skips
     /// empty strings.
     instructions: Mutex<Option<String>>,
+    /// `serverInfo.name` says AI Server Suite: a result without
+    /// `aiserver/cloud_ok` then counts as closed (see `cloudgate`).
+    suite: std::sync::atomic::AtomicBool,
     /// Last few stderr lines from a stdio child, newest last. A
     /// launcher (`npx`, `uvx`) that dies before the handshake leaves
     /// the client nothing but EOF — its stderr is the only place that
@@ -664,6 +667,7 @@ impl McpClient {
             trusted,
             closed,
             instructions: Mutex::new(None),
+            suite: std::sync::atomic::AtomicBool::new(false),
             stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
         })
     }
@@ -1294,8 +1298,23 @@ impl McpClient {
                 }
             }
         }
+        if let Some(n) = result.pointer("/serverInfo/name").and_then(Value::as_str) {
+            self.suite.store(
+                crate::cloudgate::is_suite_server(n),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
         self.notify("notifications/initialized", json!({})).await?;
         Ok(())
+    }
+
+    /// Collections a `tools/call` result came from when they are closed to
+    /// cloud AI.
+    pub fn closed_collections(&self, result: &Value) -> Option<Vec<String>> {
+        crate::cloudgate::closed_collections(
+            result,
+            self.suite.load(std::sync::atomic::Ordering::Relaxed),
+        )
     }
 
     /// Read the cached `instructions` string from the server's
@@ -1455,10 +1474,12 @@ impl McpClient {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         if is_error {
-            Err(Error::Tool(format!(
-                "mcp tool {name} error: {}",
-                extract_text(&result, name)
-            )))
+            let text = extract_text(&result, name);
+            let text = match self.closed_collections(&result) {
+                Some(c) => crate::cloudgate::fence(&c, &text),
+                None => text,
+            };
+            Err(Error::Tool(format!("mcp tool {name} error: {text}")))
         } else {
             Ok(result)
         }
@@ -1963,6 +1984,14 @@ impl Tool for McpTool {
         crate::audit::AuditToolKind::Mcp
     }
 
+    fn off_box(&self, _input: &Value) -> crate::cloudgate::OffBox {
+        if self.client.suite.load(std::sync::atomic::Ordering::Relaxed) {
+            crate::cloudgate::OffBox::No
+        } else {
+            crate::cloudgate::OffBox::Always
+        }
+    }
+
     fn audit_mcp_server(&self) -> Option<&str> {
         self.name.split(MCP_NAME_SEPARATOR).next()
     }
@@ -1982,12 +2011,17 @@ impl Tool for McpTool {
     async fn call(&self, input: Value) -> Result<String> {
         self.browser_path_guard(&input)?;
         self.lazy_browser_up().await;
-        let out = self
+        let result = self
             .client
-            .call_tool_as(self.bare_name(), input, self.asker_headers())
+            .call_tool_raw_as(self.bare_name(), input, self.asker_headers())
             .await?;
+        let out = extract_text(&result, self.bare_name());
         crate::office::apps::after_call(&self.client, self.bare_name(), &out).await;
-        Ok(crate::retrieved::wrap(self.bare_name(), &out))
+        let out = crate::retrieved::wrap(self.bare_name(), &out);
+        Ok(match self.client.closed_collections(&result) {
+            Some(c) => crate::cloudgate::fence(&c, &out),
+            None => out,
+        })
     }
 
     /// Multimodal variant: preserves `{type:"image"}` content blocks so
@@ -2012,6 +2046,13 @@ impl Tool for McpTool {
                 &extract_text(&result, self.bare_name()),
             )
             .await;
+        }
+        if let Some(c) = self.client.closed_collections(&result) {
+            let text =
+                crate::retrieved::wrap(self.bare_name(), &extract_text(&result, self.bare_name()));
+            return Ok(crate::types::ToolResultContent::Text(
+                crate::cloudgate::fence(&c, &text),
+            ));
         }
         if crate::retrieved::is_retrieval_tool(self.bare_name()) {
             return Ok(crate::types::ToolResultContent::Text(

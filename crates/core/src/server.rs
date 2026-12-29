@@ -2916,6 +2916,7 @@ async fn serve_health() -> impl IntoResponse {
 /// no relative-path resolution across traefik strip-prefixes.
 async fn serve_gui_shell_index(
     axum::extract::Path(shell_id): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     let shell = match crate::gui_shell::serve::resolve_bound_shell(&shell_id) {
         Ok(s) => s,
@@ -2926,13 +2927,17 @@ async fn serve_gui_shell_index(
                 .expect("build 404");
         }
     };
-    crate::gui_shell::serve::serve_shell_index_inline(&shell)
+    crate::gui_shell::serve::serve_shell_index_inline(
+        &shell,
+        &crate::gui_shell::serve::request_origin(&headers),
+    )
 }
 
 /// `GET /gui-shell/<id>/<rel>` — serve a shell asset. Sandbox-checked
 /// against the shell folder by `serve_shell_asset`.
 async fn serve_gui_shell_asset(
     axum::extract::Path((shell_id, rel)): axum::extract::Path<(String, String)>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     let shell = match crate::gui_shell::serve::resolve_bound_shell(&shell_id) {
         Ok(s) => s,
@@ -2943,7 +2948,13 @@ async fn serve_gui_shell_asset(
                 .expect("build 404");
         }
     };
-    crate::gui_shell::serve::serve_shell_asset(&shell, &rel)
+    match crate::gui_shell::serve::strip_asset_token(&rel) {
+        "" => crate::gui_shell::serve::serve_shell_index_inline(
+            &shell,
+            &crate::gui_shell::serve::request_origin(&headers),
+        ),
+        rel => crate::gui_shell::serve::serve_shell_asset(&shell, rel),
+    }
 }
 
 /// `GET /file-asset/<rel>` — serve a workspace-relative file so GUI

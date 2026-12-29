@@ -476,6 +476,7 @@ pub fn run(agent_root: &Path, mail: &MailIn, binary: &Path) -> Result<RunOutcome
     );
     let _ = std::fs::remove_file(&job_file);
     let outcome = out?;
+    let mut closed = true;
 
     if let Ok(sid) = std::fs::read_to_string(&session_out) {
         let sid = sid.trim();
@@ -483,11 +484,29 @@ pub fn run(agent_root: &Path, mail: &MailIn, binary: &Path) -> Result<RunOutcome
             let mut ids: Vec<&str> = mail.references.split_whitespace().collect();
             ids.push(&mail.message_id);
             let _ = remember_thread(agent_root, &ids, sid);
+            closed = crate::room::session_closed(agent_root, sid);
         }
         let _ = std::fs::remove_file(&session_out);
     }
 
     let reply = ws_root.join(&rel).join("reply.md");
+    if closed {
+        // the web copy and LINE are off this machine; the draft stays here
+        eprintln!(
+            "[email] {}: draft kept in {}: the run read documents whose owner keeps them off the cloud",
+            mail.short_id(),
+            reply.display()
+        );
+        let _ = line_push(
+            agent_root,
+            format!(
+                "📧 ร่างตอบอีเมล \"{}\" เก็บไว้ในเครื่อง ไม่ส่งขึ้นเว็บ เพราะใช้เอกสารที่เจ้าของไม่ให้ส่งไป AI บนคลาวด์ เปิดดูได้ที่ {}",
+                mail.subject,
+                reply.display()
+            ),
+        );
+        return Ok(outcome);
+    }
     match std::fs::read_to_string(&reply)
         .ok()
         .filter(|t| !t.trim().is_empty())

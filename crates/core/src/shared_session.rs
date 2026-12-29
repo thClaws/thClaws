@@ -315,6 +315,10 @@ pub enum ShellInput {
     MessengerStatusRequest,
 }
 
+pub(crate) fn max_iterations_notice(n: usize) -> String {
+    format!("ทำงานต่อเนื่องครบ {n} ขั้นแล้ว จึงหยุดพักไว้ก่อน พิมพ์ \"ทำต่อ\" เพื่อให้ทำต่อ")
+}
+
 /// What both tabs render. Each variant maps to a UI affordance:
 /// Chat → bubbles + tool blocks, Terminal → ANSI-formatted bytes.
 #[derive(Debug, Clone)]
@@ -5643,9 +5647,14 @@ async fn drive_turn_stream_inner(
                     ui_resource,
                 });
             }
-            Ok(AgentEvent::Done { usage, .. }) => {
+            Ok(AgentEvent::Done { usage, stop_reason }) => {
                 write_lead_log(&state.lead_log, "\x1b[0m\n");
                 let _ = lead_mb.write_status("lead", "active", None);
+                if stop_reason.as_deref() == Some("max_iterations") {
+                    let _ = events_tx.send(ViewEvent::SlashOutput(max_iterations_notice(
+                        state.agent.max_iterations,
+                    )));
+                }
                 // If a skill applied a model override this turn, emit
                 // a revert chat note so the user sees the active
                 // model returning to their baseline. The agent itself
@@ -5677,7 +5686,10 @@ async fn drive_turn_stream_inner(
                     &format!("\x1b[0m\n\x1b[33merror: {e}\x1b[0m\n"),
                 );
                 let _ = lead_mb.write_status("lead", "active", None);
-                let _ = events_tx.send(ViewEvent::ErrorText(format!("Error: {e}")));
+                let _ = events_tx.send(ViewEvent::ErrorText(match &e {
+                    crate::error::Error::Refused(m) => m.clone(),
+                    _ => format!("Error: {e}"),
+                }));
                 let partial = state.agent.partial_turn_usage();
                 if partial.prompt_tokens() > 0 || partial.output_tokens > 0 {
                     let line = record_turn_usage(state, &partial, turn_start, Some("failed"));
@@ -5901,7 +5913,7 @@ fn write_lead_log(log: &std::sync::Arc<std::sync::Mutex<Option<std::fs::File>>>,
     use std::io::Write;
     if let Ok(mut guard) = log.lock() {
         if let Some(ref mut f) = *guard {
-            let _ = f.write_all(s.as_bytes());
+            let _ = f.write_all(crate::cloudgate::for_log(s).as_bytes());
             let _ = f.flush();
         }
     }
@@ -6021,9 +6033,14 @@ async fn handle_team_messages(
                     ui_resource,
                 });
             }
-            Ok(AgentEvent::Done { usage, .. }) => {
+            Ok(AgentEvent::Done { usage, stop_reason }) => {
                 write_lead_log(&state.lead_log, "\x1b[0m\n");
                 let _ = lead_mb.write_status("lead", "active", None);
+                if stop_reason.as_deref() == Some("max_iterations") {
+                    let _ = events_tx.send(ViewEvent::SlashOutput(max_iterations_notice(
+                        state.agent.max_iterations,
+                    )));
+                }
                 let provider_name = state.config.detect_provider().unwrap_or("unknown");
                 let tracker = crate::usage::UsageTracker::new(
                     state
@@ -6055,7 +6072,10 @@ async fn handle_team_messages(
                     &format!("\x1b[0m\n\x1b[33merror: {e}\x1b[0m\n"),
                 );
                 let _ = lead_mb.write_status("lead", "active", None);
-                let _ = events_tx.send(ViewEvent::ErrorText(format!("Error: {e}")));
+                let _ = events_tx.send(ViewEvent::ErrorText(match &e {
+                    crate::error::Error::Refused(m) => m.clone(),
+                    _ => format!("Error: {e}"),
+                }));
                 let _ = events_tx.send(ViewEvent::TurnDone);
             }
             _ => {}

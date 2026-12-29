@@ -193,6 +193,16 @@ impl Tool for PdfReadTool {
         upload_destination(input).is_some()
     }
 
+    /// The file goes to the document service whole, and a file in this
+    /// folder may hold text from a closed collection that no argument shows.
+    fn off_box(&self, input: &Value) -> crate::cloudgate::OffBox {
+        if upload_destination(input).is_some() {
+            crate::cloudgate::OffBox::Always
+        } else {
+            crate::cloudgate::OffBox::No
+        }
+    }
+
     fn approval_summary(&self, input: &Value) -> Option<String> {
         let (dest, why) = upload_destination(input)?;
         let path = input.get("path").and_then(|v| v.as_str()).unwrap_or("?");

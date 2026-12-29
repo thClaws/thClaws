@@ -197,6 +197,13 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// Whether a call can carry text off this machine (network, cloud media,
+    /// a shell). A chat holding text from a collection closed to cloud AI
+    /// asks before such a call sends that text (`cloudgate`).
+    fn off_box(&self, _input: &Value) -> crate::cloudgate::OffBox {
+        crate::cloudgate::off_box_kind(self.name())
+    }
+
     /// MCP-Apps widget the chat surface should embed inline alongside
     /// this tool's results. Returns `(uri, html, mime)` where `html` is
     /// the resource body to mount in an iframe and `mime` is the

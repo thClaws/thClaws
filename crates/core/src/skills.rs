@@ -1550,7 +1550,10 @@ impl SkillTool {
             &format!("skill:{name}"),
         );
         Some(match outcome {
-            Ok(o) if !o.text.trim().is_empty() => Ok(o.text),
+            Ok(o) if !o.text.trim().is_empty() => Ok(crate::cloudgate::mark_handback(
+                &agent.history_snapshot(),
+                o.text,
+            )),
             Ok(_) => Ok(format!("(job skill '{name}' finished with no output)")),
             Err(e) => Err(e),
         })

@@ -1,6 +1,6 @@
 # Context compaction
 
-How thClaws keeps a growing conversation under the model's context window. Every turn the agent loop estimates the message-history token count, deducts the system-prompt + tool-def overhead from the model's effective window, and — if over budget — drops the oldest messages while preserving `ToolUse` ↔ `ToolResult` pairs. If a single surviving message still exceeds the budget, an in-place truncation rescue cuts each Text / ToolResult block at a char boundary and appends a `[...truncated by thClaws]` notice. A separate LLM-summarized variant (`compact_with_summary`, invoked by `/compact`) keeps the last 4 messages verbatim and asks the provider to summarize the older ones into a synthetic user message. Plan mode adds two step-boundary variants (`compact_for_step_boundary` / `clear_for_step_boundary`) that fire at step transitions. All compaction events are persisted as `CompactionEvent` checkpoints in the session JSONL so `/load` reconstructs the trimmed view.
+How thClaws keeps a growing conversation under the model's context window. Every turn the agent loop estimates the message-history token count, deducts the system-prompt + tool-def overhead from the model's effective window, and — if over budget — drops the oldest messages while preserving `ToolUse` ↔ `ToolResult` pairs. If a single surviving message still exceeds the budget, an in-place truncation rescue cuts each Text / ToolResult block at a char boundary and appends a `[...truncated by thClaws]` notice. A separate LLM-summarized variant (`compact_with_summary`, invoked by `/fork`) keeps the last 4 messages verbatim and asks the provider to summarize the older ones into a synthetic user message. Plan mode adds two step-boundary variants (`compact_for_step_boundary` / `clear_for_step_boundary`) that fire at step transitions. All compaction events are persisted as `CompactionEvent` checkpoints in the session JSONL so `/load` reconstructs the trimmed view.
 
 This doc consolidates the compaction story that is otherwise spread across [`agentic-loop.md`](agentic-loop.md) §5, [`context-composer.md`](context-composer.md) §5, [`plan-mode.md`](plan-mode.md) §9.3, [`sessions.md`](sessions.md) §8, [`prompt-cache.md`](prompt-cache.md) §8, and [`hooks.md`](hooks.md). Each of those still contains the canonical detail for its own subsystem; this file is the single-jump entry point for "how does compaction work?"
 
@@ -29,7 +29,7 @@ This doc consolidates the compaction story that is otherwise spread across [`age
 | Function | Trigger | Strategy | Persists checkpoint? |
 |---|---|---|---|
 | `compact` | Every turn in `run_turn_multipart` (no-op if under budget) | Drop-oldest, preserve tool pairs, min-1 truncation rescue | No — every-turn no-op fast path doesn't deserve a checkpoint |
-| `compact_with_summary` | User invokes `/compact` | LLM summarizes older msgs, prepends as synthetic user message; keeps last 4 verbatim | Yes — `Session::append_compaction_to` |
+| `compact_with_summary` | User invokes `/fork` (new session seeded with the summary) | LLM summarizes older msgs, prepends as synthetic user message; keeps last 4 verbatim | Yes — `Session::append_compaction_to` |
 | `compact_for_step_boundary` | Plan-mode step transition (M6.2 default) | Structural shrink: preserve plan-tool tool_results, replace others with placeholders | Yes |
 | `clear_for_step_boundary` | Plan-mode step transition with `plan_context_strategy = "clear"` (M6.4) | Wipe history except first user message | Yes |
 | `truncate_oversized_message` | Internal rescue inside `compact` (M6.17 BUG M1) | Char-boundary in-place truncation of each Text / ToolResult block + notice | N/A (called by `compact`) |
@@ -83,9 +83,9 @@ compact(&h, messages_budget)
 
 ---
 
-## 4. `compact_with_summary` — the `/compact` slash
+## 4. `compact_with_summary` — the `/fork` slash
 
-`compaction.rs:111`. Invoked by the `/compact` slash command in REPL or GUI. Strategy:
+`compaction.rs:111`. Invoked by `/fork` in REPL or GUI, which starts a new session from the result. (`/compact` does NOT summarize: it runs plain drop-oldest `compact` to half the budget and saves a checkpoint.) Strategy:
 
 1. Split history at `len - 4`. The last 4 messages stay verbatim.
 2. Render the older messages into a transcript blob.
@@ -181,7 +181,7 @@ Compaction is persisted as a checkpoint event in the session JSONL so `/load` re
 
 | Call site | Trigger |
 |---|---|
-| `/compact` slash worker | After `compact_with_summary` returns |
+| `/fork` slash worker | After `compact_with_summary` returns |
 | Ralph driver in `drive_turn_stream` | After step-boundary `compact_for_step_boundary` / `clear_for_step_boundary` returns |
 | (per-turn `compact()` does NOT write a checkpoint) | The every-turn no-op fast path is too noisy to checkpoint |
 
@@ -214,7 +214,7 @@ From [`prompt-cache.md`](prompt-cache.md) §8: cached prefixes break when ANY by
 
 > **History compaction** — `compact_with_summary` rewrites the message list, breaking the second-to-last-msg breakpoint
 
-Practical implication: `/compact` is expensive twice — once for the summarization call itself, once for the next turn re-paying the cache write premium. Use it deliberately, not reflexively.
+Practical implication: `/fork` is expensive twice — once for the summarization call itself, once for the next turn re-paying the cache write premium. Use it deliberately, not reflexively.
 
 The every-turn `compact()` no-op fast path does NOT rewrite the message list when under budget, so it doesn't invalidate the cache. Only actual trimming (i.e. `pre_tokens > messages_budget`) breaks the prefix.
 
@@ -282,7 +282,7 @@ crates/core/src/
 │   ├── compact                        — drop-oldest with min-1 rescue (M6.17 M1)
 │   ├── estimate_messages_tokens       — used by compact's loop check + hook env vars
 │   ├── truncate_oversized_message     — char-boundary in-place rescue
-│   ├── compact_with_summary           — LLM-summarized variant for /compact
+│   ├── compact_with_summary           — LLM-summarized variant for /fork
 │   ├── compact_for_step_boundary      — M6.2 plan-mode structural shrink
 │   └── clear_for_step_boundary        — M6.4 plan-mode wipe-except-first
 ├── tokens.rs

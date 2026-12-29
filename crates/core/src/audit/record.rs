@@ -17,6 +17,10 @@ pub enum Event {
     /// dev-plan/77 M3: `/kms forget` ran. `input_sha256` is the term's
     /// digest; `summary` the counts. The term itself is never written.
     MemoryForget,
+    /// A folder was locked to local models; `summary` names the digests.
+    FolderLock,
+    /// A person released a locked folder in Settings.
+    FolderRelease,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

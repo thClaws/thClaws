@@ -673,6 +673,12 @@ mod tests {
             "claude-fable-5",
             "claude-fable-5-1",
             "claude-opus-5-20260101",
+            // Measured 2026-12-27: all five refuse thinking.type=enabled.
+            "claude-sonnet-5-6",
+            "claude-opus-5-6",
+            "claude-opus-5-5",
+            "claude-fable-5-2",
+            "claude-haiku-5-5",
         ] {
             assert!(
                 matches!(

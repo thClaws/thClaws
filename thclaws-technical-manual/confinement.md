@@ -30,7 +30,7 @@ happens to the shell once it has been allowed.
 | macOS | `sandbox-exec` (Seatbelt) | Allow-by-default profile, then `(deny file-write*)` outside the write roots and `(deny file-read*)` on secrets |
 | Linux | **Landlock** | An LSM needing no user namespace, so it works where `bwrap` is AppArmor-blocked. The engine re-execs itself as a hidden `__confine` helper, installs a ruleset, then `exec`s `sh -c` |
 | Linux fallback | `bubblewrap` | Used when Landlock is unavailable |
-| Anything else | passthrough | Runs unconfined, logged once — never a hard failure |
+| Anything else | passthrough | Runs unconfined: logged once, with a notice in the UI and in the Bash approval prompt. A shared (multiuser) workspace refuses the command instead |
 
 A confiner is **probed at runtime**, because a binary being present is
 not the same as it being usable — a kernel without Landlock, a

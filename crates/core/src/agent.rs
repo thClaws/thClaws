@@ -908,6 +908,16 @@ pub fn build_kms_context_reminder(query: &str) -> Option<String> {
             if h.page.starts_with("sess-") || h.page.starts_with("dream-") {
                 continue;
             }
+            // This list is sent with the message to any model, so a page that
+            // holds closed text is left out.
+            if kref
+                .page_path(&h.page)
+                .ok()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .is_none_or(|t| t.contains(crate::cloudgate::MARK))
+            {
+                continue;
+            }
             // Prefer the page's one-line `topic:` as the pointer label, then
             // its title, then the page stem.
             let label = h
@@ -1104,6 +1114,13 @@ pub fn current_tool_model() -> Option<String> {
 /// when that provider has no usable credential — all cases where the
 /// caller should keep the session's provider and let the model string
 /// stand on its own.
+fn screen_model(slot: &Mutex<Option<String>>, model: &str) -> String {
+    slot.lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_else(|| model.to_string())
+}
+
 pub(crate) fn provider_for_model(model: &str) -> Option<Arc<dyn Provider>> {
     let mut cfg = crate::config::AppConfig::load().ok()?;
     let current = cfg.detect_provider_kind().ok();
@@ -1483,6 +1500,10 @@ impl Agent {
         user_content: Vec<ContentBlock>,
     ) -> impl Stream<Item = Result<AgentEvent>> + Send + 'static {
         crate::audit::begin_turn(matches!(self.origin, crate::permissions::AgentOrigin::Main));
+        crate::closed_folder::begin_turn(matches!(
+            self.origin,
+            crate::permissions::AgentOrigin::Main
+        ));
         let provider = self.provider.clone();
         // Cache for a cross-provider skill swap, so the provider is built
         // once per turn rather than per iteration.
@@ -1682,7 +1703,9 @@ impl Agent {
                     // tool_result", OpenAI "tool_call_ids did not
                     // have response messages"). Strip just before
                     // the request leaves the engine.
+                    let mark = crate::cloudgate::Snapshot::of(&compacted);
                     crate::compaction::sanitize_tool_pairs(&mut compacted);
+                    mark.restore(&mut compacted);
                     // Bound the base64 image payload to the gateway body cap.
                     // compact() trims by *tokens*, which doesn't track base64
                     // byte size — N freshly-read images (e.g. "read all 7
@@ -1820,7 +1843,7 @@ impl Agent {
                             Ok(s) => { stream_result = Some(s); break; }
                             Err(e) => {
                                 // A spent credit quota stays spent; a rate-limit 429 clears.
-                                let is_config = matches!(e, Error::Config(_))
+                                let is_config = matches!(e, Error::Config(_) | Error::Refused(_))
                                     || crate::providers::is_quota_exceeded(&e.to_string())
                                     || crate::desktop_update::is_client_update_required(&e.to_string())
                                     || is_permanent_provider_error(&e.to_string());
@@ -2063,6 +2086,12 @@ impl Agent {
                     assistant_content.extend(turn_tool_uses.iter().cloned());
                     if !assistant_content.is_empty() {
                         let mut h = history.lock().expect("history lock");
+                        // Marked memory or todos in the prompt: the model has now
+                        // seen closed text, so this chat is closed too, also after
+                        // the entry is deleted.
+                        if system.contains(crate::cloudgate::MARK) {
+                            crate::cloudgate::note_seen(&system, &mut h);
+                        }
                         h.push(Message {
                             role: Role::Assistant,
                             content: assistant_content,
@@ -2161,6 +2190,46 @@ impl Agent {
                         .collect();
                     browser_step.observe(&calls);
                 }
+                let (closed_here, closed_text, closed_named) = {
+                    let h = history.lock().expect("history lock");
+                    if crate::cloudgate::messages_marked(&h) {
+                        (
+                            Some(crate::cloudgate::collections_in_messages(&h)),
+                            crate::cloudgate::Passages::from_chat(&h, &system),
+                            crate::cloudgate::marks_named(
+                                &serde_json::to_string(&*h).unwrap_or_default(),
+                            ),
+                        )
+                    } else {
+                        (None, crate::cloudgate::Passages::default(), false)
+                    }
+                };
+                // The owner may have opened every collection since.
+                let closed_here = match closed_here {
+                    Some(c) if closed_named && crate::cloudgate::reopened(&c).await => None,
+                    other => other,
+                };
+                let closed_ask = |tool: &dyn crate::tools::Tool, input: &Value| {
+                    closed_here.is_some()
+                        && crate::cloudgate::needs_ask(tool.off_box(input), &closed_text, input)
+                };
+                if let Some(c) = &closed_here {
+                    for tu in turn_tool_uses.iter_mut() {
+                        if let ContentBlock::ToolUse { id, name, input, .. } = tu {
+                            let bad = crate::cloudgate::closed_name(
+                                &history.lock().expect("history lock"),
+                                name,
+                                input,
+                            );
+                            if let Some(e) = bad {
+                                if !crate::cloudgate::neutral_entry(name, input) {
+                                    turn_parse_errors.push((id.clone(), e));
+                                }
+                            }
+                            crate::cloudgate::mark_handoff(name, input, c);
+                        }
+                    }
+                }
                 let mut handled_concurrently = false;
                 {
                     let exec: Vec<(String, String, Value)> = turn_tool_uses
@@ -2179,6 +2248,7 @@ impl Agent {
                         && exec.iter().all(|(_, name, input)| {
                             tools.get(name).is_some_and(|t| {
                                 t.parallelizable()
+                                    && !closed_ask(t.as_ref(), input)
                                     && crate::policy::actions::refusal(
                                         name,
                                         input,
@@ -2244,7 +2314,7 @@ impl Agent {
                                         "blocked by policy: {reason}"
                                     ))),
                                     None => crate::secret_redact::redact_result(
-                                        scope_tool_model(model.clone(), tool.call_multimodal(input.clone()))
+                                        scope_tool_model(model.clone(), crate::closed_folder::guarded(&model, &input, tool.call_multimodal(input.clone())))
                                             .await,
                                     ),
                                 };
@@ -2261,6 +2331,22 @@ impl Agent {
                         // events stay in the model's tool_use order.
                         let results = futures::future::join_all(futs).await;
                         for (id, name, tool_result, ui_resource, (audit_tool, audit_input, duration_ms, hook_denied, denied_by, intent_id)) in results {
+                            let (tool_result, folder_note) = crate::closed_folder::on_result(
+                                &screen_model(&model_override, &model),
+                                &audit_input,
+                                tool_result,
+                                approver.as_ref(),
+                                ApprovalRequest {
+                                    tool_name: name.clone(),
+                                    input: audit_input.clone(),
+                                    summary: None,
+                                    originator: origin.clone(),
+                                },
+                            )
+                            .await;
+                            let (tool_result, closed_note) =
+                                crate::cloudgate::screen(&screen_model(&model_override, &model), tool_result);
+                            let closed_note = closed_note.or(folder_note);
                             let (content, is_error) = match &tool_result {
                                 Ok(c) => {
                                     let truncated = match c {
@@ -2316,9 +2402,10 @@ impl Agent {
                             yield AgentEvent::ToolCallResult {
                                 id,
                                 name,
-                                output: match tool_result {
-                                    Ok(c) => Ok(c.to_text()),
-                                    Err(e) => Err(format!("{e}")),
+                                output: match (closed_note, tool_result) {
+                                    (Some(n), _) => Ok(n),
+                                    (None, Ok(c)) => Ok(c.to_text()),
+                                    (None, Err(e)) => Err(format!("{e}")),
                                 },
                                 ui_resource,
                             };
@@ -2498,6 +2585,50 @@ impl Agent {
                             ui_resource: None,
                         };
                         continue;
+                    }
+
+                    // A marked chat: a call that would carry closed text off the
+                    // box needs a person's yes; nobody to ask is a no.
+                    if closed_ask(tool.as_ref(), input) && !approver.closed_allowed_for_chat(name) {
+                        let colls = closed_here.clone().unwrap_or_default();
+                        let reason =
+                            crate::cloudgate::ask_reason(name, &colls, &closed_text, input);
+                        let req = ApprovalRequest {
+                            tool_name: name.clone(),
+                            input: input.clone(),
+                            summary: tool.approval_summary(input),
+                            originator: origin.clone(),
+                        };
+                        let wait = crate::policy::actions::ask_timeout();
+                        let why = match tokio::time::timeout(
+                            wait + std::time::Duration::from_secs(5),
+                            approver.approve_closed(&req, &reason, wait),
+                        )
+                        .await
+                        {
+                            Ok(ApprovalDecision::Allow) => None,
+                            Ok(ApprovalDecision::AllowForSession) => {
+                                approver.allow_closed_for_chat(name);
+                                None
+                            }
+                            _ => Some(approver.can_ask_a_person()),
+                        };
+                        if let Some(denied) = why {
+                            let (shown, blocked) = crate::cloudgate::off_box_refusal(&colls, denied);
+                            crate::audit::record_denied(&id, tool.as_ref(), input, approver.audit_kind(), &blocked);
+                            result_blocks.push(ContentBlock::ToolResult {
+                                tool_use_id: id.clone(),
+                                content: blocked.into(),
+                                is_error: true,
+                            });
+                            yield AgentEvent::ToolCallResult {
+                                id: id.clone(),
+                                name: name.clone(),
+                                output: Err(shown),
+                                ui_resource: None,
+                            };
+                            continue;
+                        }
                     }
 
                     // dev-plan/76: per-call rules from the signed policy and the
@@ -2725,7 +2856,12 @@ impl Agent {
                     } else {
                         (crate::audit::record::Decision::Allow, "auto")
                     };
-                    let review_shadow = name == "Bash" && crate::bash_review::shadow_enabled();
+                    let review_shadow = name == "Bash"
+                        && crate::bash_review::shadow_enabled()
+                        && !history
+                            .lock()
+                            .map(|h| crate::cloudgate::messages_marked(&h))
+                            .unwrap_or(true);
                     if review_shadow {
                         if let Some(cmd) = input.get("command").and_then(|c| c.as_str()) {
                             let user = history
@@ -2872,7 +3008,7 @@ impl Agent {
                             crate::secret_redact::redact_result(
                                 crate::payments::scope(
                                     pay_ctx.clone(),
-                                    scope_tool_model(model.clone(), tool.call_multimodal(input.clone())),
+                                    scope_tool_model(model.clone(), crate::closed_folder::guarded(&model, &input, tool.call_multimodal(input.clone()))),
                                 )
                                 .await,
                             )
@@ -2896,6 +3032,22 @@ impl Agent {
                         }
                     }
 
+                    let (tool_result, folder_note) = crate::closed_folder::on_result(
+                        &screen_model(&model_override, &model),
+                        input,
+                        tool_result,
+                        approver.as_ref(),
+                        ApprovalRequest {
+                            tool_name: name.clone(),
+                            input: input.clone(),
+                            summary: None,
+                            originator: origin.clone(),
+                        },
+                    )
+                    .await;
+                    let (tool_result, closed_note) =
+                        crate::cloudgate::screen(&screen_model(&model_override, &model), tool_result);
+                    let closed_note = closed_note.or(folder_note);
                     let (content, is_error) = match &tool_result {
                         Ok(c) => {
                             // Truncate-to-disk only applies to text payloads;
@@ -2995,9 +3147,10 @@ impl Agent {
                     yield AgentEvent::ToolCallResult {
                         id: id.clone(),
                         name: name.clone(),
-                        output: match tool_result {
-                            Ok(c) => Ok(c.to_text()),
-                            Err(e) => Err(format!("{e}")),
+                        output: match (closed_note, tool_result) {
+                            (Some(n), _) => Ok(n),
+                            (None, Ok(c)) => Ok(c.to_text()),
+                            (None, Err(e)) => Err(format!("{e}")),
                         },
                         ui_resource,
                     };
@@ -3425,7 +3578,7 @@ fn maybe_truncate_to_disk(content: &str) -> String {
         uuid::Uuid::new_v4().simple()
     );
     let path = tmp_dir.join(&filename);
-    let write_err = std::fs::write(&path, content).err();
+    let write_err = std::fs::write(&path, crate::cloudgate::for_file(content).as_bytes()).err();
 
     // Preview as much as an UNtruncated result would have been allowed to
     // carry. A flat 2,000 characters put a 25x cliff at the threshold: a

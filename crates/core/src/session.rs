@@ -88,6 +88,10 @@ struct SessionHeader {
     /// remain readable — only opt-in shell sessions get this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shell: Option<ShellMeta>,
+    /// Set by engines that mark closed-collection text. A session without it
+    /// predates the mark, so a Suite document it read can't be told apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    closed_gate: Option<u32>,
 }
 
 /// Per-session shell binding written into the session header.
@@ -373,6 +377,7 @@ impl Session {
             cwd: self.cwd.clone(),
             created_at: self.created_at,
             shell: self.shell.clone(),
+            closed_gate: Some(1),
         };
         let line = serde_json::to_string(&header)?;
         append_locked(path, |file| {
@@ -405,6 +410,7 @@ impl Session {
                 cwd: self.cwd.clone(),
                 created_at: self.created_at,
                 shell: self.shell.clone(),
+                closed_gate: Some(1),
             };
             Some(serde_json::to_string(&header)?)
         } else {
@@ -714,6 +720,7 @@ impl Session {
                 cwd: String::new(),
                 created_at,
                 shell: None,
+                closed_gate: None,
             }
         });
 
@@ -1038,10 +1045,18 @@ impl Session {
                     cwd: String::new(),
                     created_at,
                     shell: None,
+                    closed_gate: None,
                 }
             }
         };
 
+        if skipped > 0 {
+            let raw = std::fs::read(path).unwrap_or_default();
+            crate::cloudgate::mark_damaged(&String::from_utf8_lossy(&raw), &mut messages);
+        }
+        if h.closed_gate.is_none() {
+            crate::cloudgate::mark_legacy(&mut messages);
+        }
         let msg_count = messages.len();
         Ok(Session {
             id: h.id,

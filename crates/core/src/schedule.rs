@@ -528,6 +528,7 @@ pub fn spawn_print(job: &PrintJob, binary_path: &Path) -> Result<RunOutcome> {
     let result_file = std::fs::File::create(&result_path)?;
 
     let mut cmd = Command::new(binary_path);
+    cmd.env("THCLAWS_RESULT_FILE", "1");
     cmd.arg("--print")
         .arg(job.prompt)
         .current_dir(job.cwd)

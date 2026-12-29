@@ -273,6 +273,11 @@ thread_local! {
     /// `thclaws.subagent` function retrieves it to route through the
     /// parent's Task tool. `None` outside the workflow handler — the
     /// host falls back to a stub.
+    /// Closed hand-backs before this run: once a worker has returned closed
+    /// text, every later prompt of the run is marked (the script may have cut
+    /// the mark or taken one figure out of the answer).
+    static WORKFLOW_HANDBACKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+
     static WORKFLOW_TASK_TOOL: RefCell<Option<Arc<dyn crate::tools::Tool>>> =
         const { RefCell::new(None) };
 
@@ -357,6 +362,7 @@ pub(crate) struct WorkerCaps {
 /// `thclaws.subagent` will route through. Per-thread — pair with
 /// `spawn_blocking` so the thread-local lives for one workflow run.
 pub(crate) fn set_task_tool(tool: Option<Arc<dyn crate::tools::Tool>>) {
+    WORKFLOW_HANDBACKS.with(|c| c.set(crate::cloudgate::handbacks()));
     WORKFLOW_TASK_TOOL.with(|cell| *cell.borrow_mut() = tool);
 }
 
@@ -756,6 +762,7 @@ fn subagent(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     // events are emitted — those already live in state.jsonl from the
     // original run. Cache miss falls through to the normal spawn path.
     if let Some(cached) = try_replay(&prompt) {
+        crate::cloudgate::note_replayed(&cached);
         match &schema {
             Some(s) => {
                 // Validate the cached output against the (possibly
@@ -925,6 +932,8 @@ fn subagent(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
             ),
             None => augmented_prompt.clone(),
         };
+        let attempt_prompt =
+            crate::cloudgate::fence_since(WORKFLOW_HANDBACKS.with(|c| c.get()), attempt_prompt);
         let input = match &agent_name {
             Some(name) => serde_json::json!({ "prompt": attempt_prompt, "agent": name }),
             None => serde_json::json!({ "prompt": attempt_prompt }),
@@ -1234,6 +1243,8 @@ fn parallel(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
             ),
             None => prompt.clone(),
         };
+        let augmented =
+            crate::cloudgate::fence_since(WORKFLOW_HANDBACKS.with(|c| c.get()), augmented);
         let input = match &agent_name {
             Some(name) => serde_json::json!({ "prompt": augmented, "agent": name }),
             None => serde_json::json!({ "prompt": augmented }),

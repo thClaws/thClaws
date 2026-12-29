@@ -4891,6 +4891,12 @@ fn compat_endpoint(
 /// Ollama uses a local endpoint with no auth (base URL overridable via
 /// `OLLAMA_BASE_URL`).
 pub fn build_provider(config: &AppConfig) -> Result<Arc<dyn Provider>> {
+    crate::cloudgate::set_local_models(&config.local_models);
+    crate::cloudgate::set_ask_always(config.closed_ask_always);
+    build_provider_ungated(config).map(crate::cloudgate::wrap)
+}
+
+fn build_provider_ungated(config: &AppConfig) -> Result<Arc<dyn Provider>> {
     let kind = config.detect_provider_kind()?;
 
     // Shared-agent mode (dev-plan/41) is gateway-only: reject any provider
@@ -6390,7 +6396,14 @@ pub async fn run_print_mode_opts(
                 }
                 final_text.push_str(&s);
                 if !json_out {
-                    print!("{s}");
+                    // a run thClaws started itself saves this as a file: the
+                    // mark goes in before the text, so a run that is stopped
+                    // half way leaves it too
+                    if std::env::var_os("THCLAWS_RESULT_FILE").is_some() {
+                        print!("{}", crate::cloudgate::for_log(&s));
+                    } else {
+                        print!("{s}");
+                    }
                     let _ = std::io::stdout().flush();
                 }
             }
@@ -6422,6 +6435,11 @@ pub async fn run_print_mode_opts(
                 let preview: String = raw.chars().take(140).collect();
                 let ellipsis = if raw.chars().count() > 140 { "…" } else { "" };
                 eprintln!("[tool] {name} {preview}{ellipsis}");
+            }
+            Ok(AgentEvent::ToolCallResult { ref output, .. }) => {
+                if let Some(n) = crate::cloudgate::closed_notice(output) {
+                    eprintln!("[closed] {n}");
+                }
             }
             Ok(AgentEvent::Done {
                 usage,
@@ -6482,6 +6500,20 @@ pub async fn run_print_mode_opts(
             }
             Err(e) => eprintln!("[session] save failed: {e}"),
         }
+    }
+    // A run thClaws started itself saves its answer as a file any later chat
+    // can open; the file says when it holds closed text.
+    if !json_out
+        && std::env::var_os("THCLAWS_RESULT_FILE").is_some()
+        && crate::cloudgate::messages_marked(&agent.history_snapshot())
+    {
+        println!(
+            "\n{}",
+            crate::cloudgate::fence(
+                &crate::cloudgate::collections_in_messages(&agent.history_snapshot()),
+                ""
+            )
+        );
     }
     let code = print_exit_code(stop_reason.as_deref(), timed_out, error.is_some());
     if json_out {
@@ -7375,7 +7407,7 @@ pub async fn run_repl(mut config: AppConfig) -> Result<()> {
                 print!("{}", s);
                 let _ = std::io::stdout().flush();
                 if let Some(ref mut f) = log_file {
-                    let _ = std::io::Write::write_all(f, s.as_bytes());
+                    let _ = std::io::Write::write_all(f, crate::cloudgate::for_log(&s).as_bytes());
                     let _ = std::io::Write::flush(f);
                 }
             }};
@@ -7385,7 +7417,7 @@ pub async fn run_repl(mut config: AppConfig) -> Result<()> {
                 let s = format!($($arg)*);
                 println!("{}", s);
                 if let Some(ref mut f) = log_file {
-                    let _ = std::io::Write::write_all(f, s.as_bytes());
+                    let _ = std::io::Write::write_all(f, crate::cloudgate::for_log(&s).as_bytes());
                     let _ = std::io::Write::write_all(f, b"\n");
                     let _ = std::io::Write::flush(f);
                 }
@@ -7409,6 +7441,10 @@ pub async fn run_repl(mut config: AppConfig) -> Result<()> {
         // crash mid-turn re-delivers rather than silently dropping the work).
         let mut in_flight: std::collections::HashSet<String> = std::collections::HashSet::new();
         // Soft retry counter for tasks left un-completed.
+        // Tasks this teammate's model may not see (closed-collection text): it
+        // leaves them for a teammate on a local model instead of re-claiming.
+        let mut closed_refused: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         let mut task_retries: std::collections::HashMap<String, u8> =
             std::collections::HashMap::new();
 
@@ -7511,7 +7547,7 @@ pub async fn run_repl(mut config: AppConfig) -> Result<()> {
             let mut claimed_task_id: Option<String> = None;
             if pending_queue.is_empty() {
                 let tq = mailbox.task_queue();
-                if let Ok(Some(task)) = tq.claim_next(agent_name) {
+                if let Ok(Some(task)) = tq.claim_next_except(agent_name, &closed_refused) {
                     team_println!("[{agent_name}] claimed task #{}: {}", task.id, task.subject);
                     claimed_task_id = Some(task.id.clone());
                     let synthetic = crate::team::TeamMessage::new(
@@ -7678,6 +7714,9 @@ pub async fn run_repl(mut config: AppConfig) -> Result<()> {
                     let _ = mailbox.write_status(agent_name, "error", None);
                     if let Some(tid) = &claimed_task_id {
                         let _ = tq.release(tid);
+                        if crate::cloudgate::is_refusal(&err) {
+                            closed_refused.insert(tid.clone());
+                        }
                     }
                     let note = crate::team::make_failure_notification(
                         agent_name,
@@ -7782,7 +7821,7 @@ pub async fn run_repl(mut config: AppConfig) -> Result<()> {
             let s = format!($($arg)*);
             if let Ok(mut guard) = lead_log.lock() {
                 if let Some(ref mut f) = *guard {
-                    let _ = std::io::Write::write_all(f, s.as_bytes());
+                    let _ = std::io::Write::write_all(f, crate::cloudgate::for_log(&s).as_bytes());
                     let _ = std::io::Write::flush(f);
                 }
             }
@@ -8881,6 +8920,10 @@ pub async fn run_repl(mut config: AppConfig) -> Result<()> {
                             match loaded_result {
                                 Ok(loaded) => {
                                     agent.set_history(loaded.messages.clone());
+                                    // the plan on screen belongs to the chat just left
+                                    crate::tools::plan_state::restore_from_session(
+                                        loaded.plan.clone(),
+                                    );
                                     agent.provider().set_provider_session_id(
                                         loaded.provider_session_id.clone(),
                                     );
@@ -11925,7 +11968,13 @@ pub async fn run_repl(mut config: AppConfig) -> Result<()> {
                         );
                         continue;
                     }
-                    let body = format!("# {title}\n\n{answer_text}\n");
+                    let mut body = format!("# {title}\n\n{answer_text}\n");
+                    if crate::cloudgate::messages_marked(&session.messages) {
+                        body = crate::cloudgate::fence(
+                            &crate::cloudgate::collections_in_messages(&session.messages),
+                            &body,
+                        );
+                    }
                     let mut fm = std::collections::BTreeMap::new();
                     fm.insert("category".into(), "answer".into());
                     fm.insert("filed_from".into(), "chat".into());
@@ -13643,6 +13692,9 @@ pub async fn run_repl(mut config: AppConfig) -> Result<()> {
                         eprintln!("{COLOR_DIM}[tool-display] result for '{name}' (id={id}) has no matching start{COLOR_RESET}");
                     }
                     let dur_val = td.as_ref().map(|t| t.elapsed()).unwrap_or_default();
+                    if let Some(n) = crate::cloudgate::closed_notice(&output) {
+                        println!("\n{COLOR_YELLOW}{n}{COLOR_RESET}");
+                    }
                     match output {
                         Ok(ref body) => {
                             let src_suffix = crate::tools::extract_tool_source(body)

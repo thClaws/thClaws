@@ -203,6 +203,15 @@ fn cap(text: String) -> String {
     }
 }
 
+/// A run without an answer: say so, never what it had written so far.
+fn failed_text(o: &RunOutcome) -> String {
+    if o.timed_out {
+        "⚠️ หมดเวลา ยังตอบไม่เสร็จ".into()
+    } else {
+        format!("⚠️ ทำไม่สำเร็จ (exit {:?})", o.exit_code)
+    }
+}
+
 fn reply_text(outcome: &RunOutcome) -> String {
     let text = std::fs::read_to_string(&outcome.result_path).unwrap_or_default();
     let text = text.trim();
@@ -248,6 +257,22 @@ pub fn final_answer(agent_root: &Path, sid: &str) -> Option<String> {
         .collect();
     let text = text.join("\n").trim().to_string();
     (!text.is_empty()).then_some(text)
+}
+
+pub const ROOM_CLOSED: &str = "ไม่ได้ส่งคำตอบเข้าห้อง: แชตนี้ใช้ข้อมูลจากคลังเอกสารที่เจ้าของไม่ให้ส่งออกไปบนคลาวด์ \
+ดูคำตอบได้ในแอป thClaws บนเครื่องของเจ้าของเอเจนต์";
+
+/// The room is on the cloud: a turn whose chat read closed documents may
+/// repeat them in its answer or its files, so neither is posted. A session
+/// that can't be read counts as closed.
+pub fn session_closed(agent_root: &Path, sid: &str) -> bool {
+    let store = crate::session::SessionStore::new(
+        agent_root.join(".thclaws").join("state").join("sessions"),
+    );
+    store
+        .load(sid)
+        .map(|s| crate::cloudgate::messages_marked(&s.messages))
+        .unwrap_or(true)
 }
 
 fn cloud_url() -> Option<String> {
@@ -411,18 +436,27 @@ pub fn run(agent_root: &Path, w: &Work, binary: &Path) -> Result<()> {
         binary,
     );
     let mut answer = None;
+    // no saved chat (the run died, or was stopped): nobody can say what it read
+    let mut closed = true;
     if let Ok(sid) = std::fs::read_to_string(&session_out) {
         let sid = sid.trim();
         if !sid.is_empty() {
             let _ = remember_session(agent_root, &w.room.id, sid);
             answer = final_answer(agent_root, sid);
+            closed = session_closed(agent_root, sid);
         }
         let _ = std::fs::remove_file(&session_out);
     }
     let sent = match out {
         Ok(o) => block_on(async {
-            let ids = upload_out(w, &files_dir.join("out")).await;
+            let ids = if closed {
+                Vec::new()
+            } else {
+                upload_out(w, &files_dir.join("out")).await
+            };
             let text = match answer {
+                None if o.timed_out || o.exit_code != Some(0) => failed_text(&o),
+                _ if closed => ROOM_CLOSED.to_string(),
                 Some(a) if !o.timed_out => cap(a),
                 _ => reply_text(&o),
             };
@@ -523,6 +557,15 @@ mod tests {
             Some("สรุปแล้วครับ")
         );
         assert_eq!(final_answer(dir.path(), "sess-missing"), None);
+        assert!(!session_closed(dir.path(), &s.id));
+        assert!(session_closed(dir.path(), "sess-missing"));
+        s.messages
+            .push(crate::types::Message::user(&crate::cloudgate::fence(
+                &["HR".into()],
+                "x",
+            )));
+        store.save(&mut s).unwrap();
+        assert!(session_closed(dir.path(), &s.id));
     }
 
     #[test]
