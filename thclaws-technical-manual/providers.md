@@ -516,3 +516,19 @@ OPENAI_COMPAT_BASE_URL=http://localhost:8000/v1
 ```
 
 `http://localhost:8000/v1` is also the `OpenAICompat` default, so the base URL can be left unset when Rapid-MLX runs on port 8000. Set `OPENAI_COMPAT_API_KEY` only if the server was started with `--api-key`.
+
+### Infron
+
+For [Infron](https://infron.ai/docs/frameworks-and-integrations/openai-sdk), keep the vendor prefix in the model ID.
+With an Infron key already in `INFRON_API_KEY`, set these variables before
+starting thClaws:
+
+```sh
+export OPENAI_COMPAT_BASE_URL=https://llm.onerouter.pro/v1
+export OPENAI_COMPAT_API_KEY="${INFRON_API_KEY:?Set INFRON_API_KEY first}"
+```
+
+In thClaws, run `/model oai/openai/gpt-4o-mini`. The first prefix (`oai/`)
+selects the compatible provider. The request to `/v1/chat/completions`
+still carries `openai/gpt-4o-mini`. Use a chat model when choosing a
+different ID from the gateway's model list.
